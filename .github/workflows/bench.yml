@@ -1,0 +1,87 @@
+name: bench
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "每个基准跑几轮（取中位数与最小值）"
+        default: "5"
+        required: false
+      compare_only:
+        description: "只跑同题对照（8B / 64B），跳过容量与时延扫描"
+        type: boolean
+        default: false
+
+jobs:
+  spsc-ring-buffer:
+    # GitHub 托管 runner 的 CPU 型号随批次变化，绝对 Mops/s 每次都可能不同；
+    # 同一次运行里三个实现交错测，相对差距才是可比的。
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 工具链与机器信息
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++ util-linux
+          g++ --version | head -1
+          lscpu | sed -n '1,16p'
+          uname -a
+
+      - name: 编译（GCC，-O3 -march=native）
+        run: |
+          g++ -std=c++23 -O3 -march=native -pthread \
+            -I src \
+            -I third_party/SPSCQueue-master/include \
+            -I third_party/readerwriterqueue-master \
+            src/bench/spsc_ring_bench.cpp -o bench
+          ls -l bench
+
+      - name: 跑基准（绑定 0/2 号核，轮转）
+        env:
+          ROUNDS: ${{ github.event.inputs.rounds || '5' }}
+        run: |
+          set -euo pipefail
+          : > bench.log
+          echo "cores: $(nproc)" | tee -a bench.log
+          for i in $(seq 1 "${ROUNDS:-5}"); do
+            echo "===== round $i =====" | tee -a bench.log
+            # 0/2 号核：避开 SMT 兄弟。runner 只有 2 核时退化为 0/1 由程序自己处理。
+            taskset -c 0,2 ./bench 2>&1 | tee -a bench.log
+          done
+
+      - name: 汇总（每项取中位数 / 最小值）
+        run: |
+          python3 - <<'PY' | tee summary.md
+          import re, statistics, collections
+          data = collections.defaultdict(list)
+          for path in ["bench.log"]:
+              for line in open(path, encoding="utf-8"):
+                  m = re.match(r"\s{2}(.+?)\s{2,}(\d+\.\d+) Mops/s", line)
+                  if m:
+                      data[m.group(1).strip()].append(float(m.group(2)))
+                  m = re.match(r"\s{2}(\S+)\s+p50\s+(\d+)\s+p90\s+(\d+)\s+p99\s+(\d+)\s+p99\.9\s+(\d+)", line)
+                  if m:
+                      data.setdefault("latency " + m.group(1), []).append(float(m.group(2)))
+          print("| 项目 | 轮数 | 中位数 | 最小值 | 最大值 |")
+          print("| --- | --- | --- | --- | --- |")
+          for k, v in data.items():
+              print(f"| {k} | {len(v)} | {statistics.median(v):.1f} | {min(v):.1f} | {max(v):.1f} |")
+          PY
+
+      - name: 上传原始日志
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-log-${{ github.sha }}
+          path: |
+            bench.log
+            summary.md
+          retention-days: 90
+
+      - name: 写入运行摘要
+        run: cat summary.md >> "$GITHUB_STEP_SUMMARY"
