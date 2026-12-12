@@ -1644,3 +1644,10 @@ TEST(Threaded, DrainSideConsumer) {
     EXPECT_EQ(consumed.load(), kTotal);
     EXPECT_EQ(mismatches.load(), 0u);
 }
+
+// 自带 main：不依赖 gtest_main，避免不同工具链/包管理器下缺少入口点
+// （MSVC 上曾出现 LNK1561: entry point must be defined）。
+int main(int argc, char** argv) {
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}

@@ -1,4 +1,4 @@
--- spate — 吞吐优先的有界 SPSC 环形队列（单头文件、单对象）。
+﻿-- spate — 吞吐优先的有界 SPSC 环形队列（单头文件、单对象）。
 --
 -- target 一览：
 --   spate             头文件库本体（唯一需要安装/发布的 target）
@@ -29,7 +29,7 @@ set_warnings("all", "extra")
 
 -- 测试与基准依赖一律可选：取不到就跳过对应 target，库本身始终能单独构建。
 add_requires("benchmark", {optional = true})
-add_requires("gtest", {configs = {main = true}, optional = true})
+add_requires("gtest", {optional = true})
 
 -- 库自身的编译开关。
 option("no_exceptions")
@@ -79,7 +79,6 @@ if has_package("gtest") then
     setup_aux_target("spate_gtest", "test/spate_gtest_api.cpp")
     target("spate_gtest")
         add_packages("gtest")
-        add_links("gtest_main")
 end
 
 if has_package("benchmark") then
