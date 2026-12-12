@@ -508,8 +508,10 @@ void demo_aliases() {
 spate();
 ```
 
-**效果**：容量 `N` 与缓冲区都在编译期确定。构造只初始化游标与三个原子成员，**不做任何分配**，
+**效果**：容量 `N` 与缓冲区都在编译期确定。构造只初始化游标与三个原子成员，**不做任何分配**，也不清零缓冲区（缓冲区在读取前一定已被写入），
 因此不会抛异常；`N` 不合法时类内 `static_assert` 直接编译失败。
+
+**实测**：4 KB 环构造 2.5 ns（去掉清零前 52 ns），256 KB 环 2.7 ns（8.6 µs），512 KB 环 2.8 ns（17.5 µs）。
 
 构造完成后队列为空：`pending() == 0`、`available() == 0`、`empty() == true`、`size_approx() == 0`、
 两个关闭标志均为 `false`。
@@ -936,6 +938,8 @@ void flush() noexcept;
 
 **效果**：把「已写到哪」发布出去，是队列**唯一的发布点**。默认只在 `pcursor_` 前进过时才
 `tail_.store(pcursor_, release)`（与 `release()` 相同的保护）；定义了 `SPSC_SPATE_GUARD_REDUNDANT_FLUSH=0` 则恢复无条件 store。
+
+实测（绑核，生产者空转刷 flush）：guard 开启时消费者轮询 163 M polls/s，关闭时 67 M（+144%）。
 
 **参数**：无。
 
@@ -1453,6 +1457,9 @@ void demo_release() {
 `release_lazy(threshold)` 是同一操作的可调版本：只有消费了至少 `threshold` 个元素、或窗口已空时才发布。
 它把「消费者多久通知一次生产者」变成一个显式旋钮（JCTools / Disruptor 的默认做法），阈值需要按
 消费/生产速率比标定；`threshold == 0` 等价于 `release()`。
+
+实测（消费者每批 64、生产者每批 256、容量 4096）：`release()` 487 Mops/s，`release_lazy(cap/2)` 799 Mops/s；
+但轮间噪声有 ±20–40%，阈值必须在目标机器上标定。
 
 **另见**：[`flush`](#87-flush)、[`drain`](#94-drain)、[`close_from_consumer`](#98-close_from_consumer)、
 [3. 内存模型](#3-内存模型与-happens-before)。

@@ -408,6 +408,24 @@ the latency requirement — the larger the batch, the longer the consumer waits 
 element, and the more likely a burst in which "a whole batch becomes visible at once" is in the queue.
 If you need low tail latency, drop `batch` to 64 and accept 1.6 ns/element.
 
+### 5.6 Latest measurements (this machine, 2026-12)
+
+Medians of 3 runs × 5 repetitions, 8-core 2.394 GHz Windows/MinGW, `spate<T, N>` only:
+
+| Case | Result |
+| --- | --- |
+| Bulk `u64`, batch 1 / 8 / 64 / 256 / 512 | 37.9 / 4.50 / 1.90 / 0.94 / 0.84 ns per element |
+| Bulk copy, `u64` / 64 B / 128 B (batch 256) | 0.93 / 13.2 / 27.2 ns per element |
+| Zero-copy, `u64` / 64 B / 128 B (batch 256) | 0.52 / 11.2 / 15.0 ns per element |
+| Bulk `write`+`read` vs element `push`+`pop` | 0.36 vs 2.80 (`u64`), 3.13 vs 8.78 (64 B), 11.2 vs 17.4 ns (128 B) |
+| Single-element round trip | 270 ns |
+| Construction, 4 KB / 256 KB / 512 KB ring | 2.5 / 2.7 / 2.8 ns (zero-filling removed: −95 ~ −99.98%) |
+| `flush()` guard, idle producer | 163 M vs 67 M consumer polls/s (+144%) |
+| `release` vs `release_lazy(cap/2)`, consumer 64 / producer 256 | 487 vs 799 Mops/s |
+
+The last three rows come from targeted probes (`bench/compare_paths.cpp` and a pinned flush probe)
+rather than `spate_gbench`: they cover what the batch suite does not exercise.
+
 ## 6. When not to use it
 
 This library is a single-goal, **throughput-first** design. In the scenarios below it performs worse than
@@ -431,8 +449,9 @@ other side immediately, do not use `spsc::spate`.**
 ### 7.1 Do not "add one more flush" after a failed write
 
 `push` / `write` returning 0 or `false` means the ring is full; at that point `flush()` has nothing to
-publish, yet it **still performs a release store to `tail_`** — exactly the cache line the consumer is
-polling. A wasted flush only takes that line back from the consumer. Measured (element-at-a-time
+publish. The default guard (`SPSC_SPATE_GUARD_REDUNDANT_FLUSH=1`) skips the store, but the call is
+still wasted work; the unguarded variant performs a release store to `tail_` — exactly the cache line
+the consumer is polling. A wasted flush only takes that line back from the consumer. Measured (element-at-a-time
 loop): **37 ns → 55 ns/element, a 35% degradation**.
 
 ```cpp
