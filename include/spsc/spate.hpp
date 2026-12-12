@@ -1,8 +1,7 @@
 ﻿// spsc::spate — throughput-first bounded SPSC ring, as a SINGLE object.
 //
-// API follows yring (Rust, crates.io/yring), which applies ZeroMQ's ypipe
-// batched-flush/prefetch idea to a fixed-capacity ring. Shared-memory traffic
-// is paid once per BATCH instead of once per element:
+// Batched-flush/prefetch on a fixed-capacity ring: shared-memory traffic is paid
+// once per BATCH instead of once per element:
 //
 //   producer thread                        consumer thread
 //   ----------------                       ---------------
@@ -68,7 +67,7 @@
 //
 // capacity >= 4 * batch. Below that the producer stalls on a full ring and
 // throughput collapses (cap=256 measured 2.6-4.4 ns/elem vs 0.6-0.9 at cap=4096).
-// Sweet spot measured on i7-4700MQ: capacity 4096, batch 256-512 -> ~0.6 ns/elem.
+// Sweet spot: capacity 4096, batch 256-512 -> ~0.6 ns/elem.
 //
 // == Why batching wins ==
 //

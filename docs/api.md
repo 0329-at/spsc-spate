@@ -1,4 +1,4 @@
-**语言**：本文档目前只有简体中文版，英文版暂未提供（an English version is not available yet）。
+﻿**语言**：本文档目前只有简体中文版，英文版暂未提供（an English version is not available yet）。
 
 # `spsc::spate<T>` API 参考
 
@@ -1849,7 +1849,7 @@ void demo_size_approx() {
 | 2 | 消费完不 `release()` | 生产者永远看到环满（`push` 恒 `false`），吞吐塌陷 | 每批末尾 `release()`（空转时它 0 原子，免费） |
 | 3 | `read()` 之前没 `prefetch()` | 永远返回 0，看起来像「生产者没发数据」 | 先 `prefetch`，或直接用 `drain` |
 | 4 | 把 `empty()` 当「队列空」 | 有数据时也返回 `true`（未开窗） | 判断可读用 `prefetch() > 0`；观测用 `size_approx()` |
-| 5 | 容量取太小（`cap < 4 × batch`） | 生产者频繁撞满、吞吐塌陷：实测 `cap=256` 为 2.6–4.4 ns/元素，`cap=4096` 为 0.6–0.9 ns/元素 | `capacity >= 4 × batch`；实测甜点 4096 + 批 256–512（约 0.6 ns/元素，i7-4700MQ） |
+| 5 | 容量取太小（`cap < 4 × batch`） | 生产者频繁撞满、吞吐塌陷：实测 `cap=256` 为 2.6–4.4 ns/元素，`cap=4096` 为 0.6–0.9 ns/元素 | `capacity >= 4 × batch`；实测甜点 4096 + 批 256–512（约 0.6 ns/元素） |
 | 6 | 从错误的线程调用一侧的函数 | data race，UB（见 [2.2](#22-违反角色划分的后果)） | 严守角色；共享查询也只有那四个是安全的 |
 | 7 | 假设 `close()` 之后消费者一定立刻退出 | `close` 只置标志，队列里剩下的数据仍可读 | 消费者先 `prefetch`/`drain` 读干净，再检查 `producer_closed()` |
 | 8 | 对非 trivially copyable 的 `T` 用 `reserve` / `peek` | 编译失败（`requires` 拦住） | 用 `write` / `read` / `push` / `pop` |

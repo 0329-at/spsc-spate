@@ -1,4 +1,4 @@
-[简体中文](README.zh-CN.md) | English
+﻿[简体中文](README.zh-CN.md) | English
 
 # spsc::spate
 
@@ -52,8 +52,7 @@ if (q.prefetch() > 0) {            // 1 次 acquire load 打开窗口
 
 ## 1. 这是什么
 
-`spsc::spate` 是 [yring](https://crates.io/crates/yring)（Rust）设计的 C++ 移植：把 ZeroMQ 的
-ypipe 思路——**批量发布、批量归还**——套在固定容量环上。它不追求单次操作的最低延迟，
+`spsc::spate` 把**批量发布、批量归还**的思路套在固定容量环上。它不追求单次操作的最低延迟，
 而是追求**吞吐**：一条线程尽量快地把数据推过去，另一条尽量快地把数据取走。
 
 设计的核心决定只有一条：**两端各自维护一个私有游标，只在批边界上碰共享的原子变量。**
@@ -69,7 +68,7 @@ ypipe 思路——**批量发布、批量归还**——套在固定容量环上�
 ## 2. 为什么快
 
 一次队列穿越的代价主体不是负载拷贝，而是**缓存行迁移 + 原子发布的可见性代价**。
-在 `u64` 上测得的成本分解（见 `include/spsc/spate.hpp` 头部注释，i7-4700MQ）：
+在 `u64` 上测得的成本分解（见 `include/spsc/spate.hpp` 头部注释）：
 
 | 成本项 | 单元素耗时 | 占比 |
 | --- | --- | --- |
@@ -87,7 +86,7 @@ ypipe 思路——**批量发布、批量归还**——套在固定容量环上�
 | 零拷贝（`reserve`/`commit`/`flush`，`peek`/`advance`/`release`） | 0 / 0 | 1 / 1 | 每批：两端各刷一次，且**无 memcpy** |
 
 第二条推论：**元素越大，零拷贝越值钱**。`write`/`read` 要额外付一次跨核不可见的 `memcpy`，
-而 `reserve`/`peek` 让生产者直接写进环、消费者直接读环。本机实测（`ZC/*`，`ns/元素`）：
+而 `reserve`/`peek` 让生产者直接写进环、消费者直接读环。实测（`ZC/*`，`ns/元素`）：
 
 | 元素类型 | batch | 零拷贝 | 拷贝 | 加速 |
 | --- | --- | --- | --- | --- |
@@ -98,7 +97,7 @@ ypipe 思路——**批量发布、批量归还**——套在固定容量环上�
 | 128 B | 64 | 15.60 | 21.51 | 1.38× |
 | 128 B | 256 | 25.50 | 29.36 | 1.15× |
 
-> 头文件注释记录的同组实验（i7-4700MQ）为 `u64` 1.9×、64 B 1.5×、128 B 1.2×。
+> 头文件注释记录的同组实验为 `u64` 1.9×、64 B 1.5×、128 B 1.2×。
 > 量级与方向一致，绝对值随机器变化。
 
 ## 3. 快速开始
@@ -335,7 +334,7 @@ void consumer_finish(spsc::spate<Quote>& q) {
 | 16384 | 1.85 | 2.31 | 8.37 | 13.2 |
 
 `cap` 从 1024 往后基本平坦（1.8–1.9 ns），再大只增加缓存占用与生产者延迟，不再提吞吐。
-头文件注释记录的另一台机器（i7-4700MQ）上：`cap=4096`、`batch 256–512` 可达 ~0.6 ns/元素，
+头文件注释记录的另一组测量上：`cap=4096`、`batch 256–512` 可达 ~0.6 ns/元素，
 而 `cap=256` 时任何 batch 都在 2.6 ns 以上（2.6–4.4 ns）。**趋势与这里的表一致，绝对值差一档。**
 
 ### 5.5 一批该攒多大
@@ -506,8 +505,8 @@ xmake run spsc_spate_gbench --benchmark_filter=Cap
 
 | 数字 | 来源 |
 | --- | --- |
-| 0.17 ns / 3.9 ns 成本分解、`+35%`（37→55 ns）、`cap=256` 2.6–4.4 ns、`cap=4096` ~0.6 ns、零拷贝 1.9×/1.5×/1.2× | `include/spsc/spate.hpp` 头部注释记录的实测（i7-4700MQ） |
-| 5.3 / 5.4 / 2 节所有表格（Bulk、Cap、ZC、Rtt） | 本文档写作时在本机重跑 `bench/spate_gbench.cpp`（命令见下），`manual_time`，每组 `min_time=0.15 s`，取 gbench 上报的 `ns_per_elem` / `ns_per_rtt` |
+| 0.17 ns / 3.9 ns 成本分解、`+35%`（37→55 ns）、`cap=256` 2.6–4.4 ns、`cap=4096` ~0.6 ns、零拷贝 1.9×/1.5×/1.2× | `include/spsc/spate.hpp` 头部注释记录的实测 |
+| 5.3 / 5.4 / 2 节所有表格（Bulk、Cap、ZC、Rtt） | `bench/spate_gbench.cpp`（命令见下），`manual_time`，每组 `min_time=0.15 s`，取 gbench 上报的 `ns_per_elem` / `ns_per_rtt` |
 | 历史交叉校验（量级一致、绝对值不同） | `bench/results_dimensions.csv`、`bench/results_dimensions.csv`（`bench/compare_dimensions.cpp` 的多维度套件，4 轮中位数） |
 | GenMC 执行数 | `formal/genmc/README.md`、`README_bulk.md` 的用例矩阵 |
 | 84 用例 / 400,103 断言 | `xmake run spsc_spate_gtest`、`xmake run spsc_spate_test` 的实际输出 |
@@ -517,12 +516,9 @@ xmake run spsc_spate_gbench --benchmark_filter='Bulk/|Cap/'
 xmake run spsc_spate_gbench --benchmark_filter='Rtt/|ZC/'
 ```
 
-本机测量条件（`bench/spate_gbench.cpp` 打印）：`Run on (8 X 2394 MHz CPU s)`，
-`logical_cpus=8 main_core=0 prod_core=2 cons_core=4`，即 8 个逻辑 CPU、三个线程分绑三个物理核。
-
-读数注意：本机是 2.4 GHz 的 8 线程机器，共享 L3 只有 6 MB，同一配置多次运行的离散度不小
-（`Stability/` 组就是用来量化它的）。**看趋势、看数量级、看拐点，不要拿绝对值跨机器比较。**
-换机器请先跑 `Stability/` 与 `Rtt/`，再决定自己的 `capacity` / `batch`。
+读数注意：同一配置多次运行的离散度不小（`Stability/` 组就是用来量化它的）。**看趋势、看数量级、
+看拐点，不要拿绝对值跨机器比较。** 换机器请先跑 `Stability/` 与 `Rtt/`，再决定自己的
+`capacity` / `batch`。
 
 ## 11. API 一览
 
@@ -568,8 +564,7 @@ xmake run spsc_spate_gbench --benchmark_filter='Rtt/|ZC/'
 
 ## 附：与其它 SPSC 队列的关系
 
-设计取自 [yring](https://crates.io/crates/yring)（Rust）的批量 flush/prefetch 协议，思路源头是
-ZeroMQ 的 ypipe。与本文基准里的对手相比：
+与本文基准里的对手相比：
 
 | 库 | 发布策略 | 批量 API | 与本库的关系 |
 | --- | --- | --- | --- |

@@ -1,4 +1,4 @@
-[简体中文](README.zh-CN.md) | English
+﻿[简体中文](README.zh-CN.md) | English
 
 # spsc::spate
 
@@ -53,10 +53,9 @@ if (q.prefetch() > 0) {            // 1 acquire load opens the window
 
 ## 1. What is this
 
-`spsc::spate` is a C++ port of the design of [yring](https://crates.io/crates/yring) (Rust): it applies
-ZeroMQ's ypipe idea — **publish in batches, return in batches** — to a fixed-capacity ring. It does not
-aim for the lowest latency of a single operation, but for **throughput**: one thread pushes data across
-as fast as it can, the other takes it out as fast as it can.
+`spsc::spate` applies the **publish in batches, return in batches** idea to a fixed-capacity ring.
+It does not aim for the lowest latency of a single operation, but for **throughput**: one thread pushes
+data across as fast as it can, the other takes it out as fast as it can.
 
 The design has exactly one core decision: **each end keeps a private cursor, and the two ends touch the
 shared atomic variables only at batch boundaries.**
@@ -74,7 +73,7 @@ undefined behavior (UB).
 
 The bulk of the cost of one queue traversal is not the payload copy, but **cache-line migration plus the
 visibility cost of atomic publication**. The cost breakdown measured on `u64` (see the header comment of
-`include/spsc/spate.hpp`, i7-4700MQ):
+`include/spsc/spate.hpp`):
 
 | Cost item | Time per element | Share |
 | --- | --- | --- |
@@ -94,7 +93,7 @@ pays once is what matters**. Batching cuts the shared-memory traffic per batch f
 
 A second corollary: **the larger the element, the more the zero-copy path is worth**. `write`/`read` pay
 an extra `memcpy` that the other core never sees, whereas `reserve`/`peek` let the producer write straight
-into the ring and the consumer read straight from it. Measured on this machine (`ZC/*`, ns/element):
+into the ring and the consumer read straight from it. Measured (`ZC/*`, ns/element):
 
 | Element type | batch | Zero-copy | Copy | Speedup |
 | --- | --- | --- | --- | --- |
@@ -105,7 +104,7 @@ into the ring and the consumer read straight from it. Measured on this machine (
 | 128 B | 64 | 15.60 | 21.51 | 1.38× |
 | 128 B | 256 | 25.50 | 29.36 | 1.15× |
 
-> The same group of experiments recorded in the header comment (i7-4700MQ) gives 1.9× for `u64`, 1.5×
+> The same group of experiments recorded in the header comment gives 1.9× for `u64`, 1.5×
 > for 64 B and 1.2× for 128 B. The magnitude and the direction agree; absolute values vary with the machine.
 
 ## 3. Quick start
@@ -353,7 +352,7 @@ that).
 
 `cap` is basically flat from 1024 on (1.8–1.9 ns); anything larger only adds cache footprint and
 producer latency and no longer raises throughput. On the other machine recorded in the header comment
-(i7-4700MQ): with `cap=4096` and `batch 256–512` it reaches ~0.6 ns/element, whereas with `cap=256`
+with `cap=4096` and `batch 256–512` it reaches ~0.6 ns/element, whereas with `cap=256`
 any batch is above 2.6 ns (2.6–4.4 ns). **The trend agrees with the table here; the absolute values are
 one level apart.**
 
@@ -543,8 +542,8 @@ Every number in this document has a source; there are no estimates:
 
 | Number | Source |
 | --- | --- |
-| the 0.17 ns / 3.9 ns cost breakdown, `+35%` (37→55 ns), `cap=256` 2.6–4.4 ns, `cap=4096` ~0.6 ns, zero-copy 1.9×/1.5×/1.2× | measurements recorded in the header comment of `include/spsc/spate.hpp` (i7-4700MQ) |
-| all tables in 5.3 / 5.4 / section 2 (Bulk, Cap, ZC, Rtt) | `bench/spate_gbench.cpp` re-run on this machine when this document was written (commands below), `manual_time`, `min_time=0.15 s` per group, taking the `ns_per_elem` / `ns_per_rtt` reported by gbench |
+| the 0.17 ns / 3.9 ns cost breakdown, `+35%` (37→55 ns), `cap=256` 2.6–4.4 ns, `cap=4096` ~0.6 ns, zero-copy 1.9×/1.5×/1.2× | measurements recorded in the header comment of `include/spsc/spate.hpp` |
+| all tables in 5.3 / 5.4 / section 2 (Bulk, Cap, ZC, Rtt) | `bench/spate_gbench.cpp` (commands below), `manual_time`, `min_time=0.15 s` per group, taking the `ns_per_elem` / `ns_per_rtt` reported by gbench |
 | historical cross-checks (same magnitude, different absolute values) | `bench/results_dimensions.csv`, `bench/results_dimensions.csv` (the multi-dimension suite of `bench/compare_dimensions.cpp`, median of 4 rounds) |
 | GenMC execution counts | the case matrices in `formal/genmc/README.md`, `formal/genmc/README_bulk.md` |
 | 84 cases / 400,103 assertions | the actual output of `xmake run spsc_spate_gtest`, `xmake run spsc_spate_test` |
@@ -554,15 +553,10 @@ xmake run spsc_spate_gbench --benchmark_filter='Bulk/|Cap/'
 xmake run spsc_spate_gbench --benchmark_filter='Rtt/|ZC/'
 ```
 
-The measurement conditions on this machine (printed by `bench/spate_gbench.cpp`):
-`Run on (8 X 2394 MHz CPU s)`, `logical_cpus=8 main_core=0 prod_core=2 cons_core=4`, i.e. 8 logical CPUs
-with the three threads pinned to three different physical cores.
-
-A note on reading the numbers: this machine has 2.4 GHz and 8 threads with only 6 MB of shared L3, so
-repeated runs of the same configuration scatter noticeably (the `Stability/` group exists to quantify
-that). **Look at trends, at orders of magnitude, at knee points; do not compare absolute values across
-machines.** On a new machine, run `Stability/` and `Rtt/` first, then decide your own `capacity` /
-`batch`.
+A note on reading the numbers: repeated runs of the same configuration scatter noticeably (the
+`Stability/` group exists to quantify that). **Look at trends, at orders of magnitude, at knee points;
+do not compare absolute values across machines.** On a new machine, run `Stability/` and `Rtt/` first,
+then decide your own `capacity` / `batch`.
 
 ## 11. API overview
 
@@ -608,8 +602,7 @@ machines.** On a new machine, run `Stability/` and `Rtt/` first, then decide you
 
 ## Appendix: Relation to other SPSC queues
 
-The design is taken from the batch flush/prefetch protocol of [yring](https://crates.io/crates/yring)
-(Rust), whose idea originates from ZeroMQ's ypipe. Compared with the opponents in the benchmarks here:
+Compared with the opponents in the benchmarks here:
 
 | Library | Publication strategy | Batch API | Relation to this library |
 | --- | --- | --- | --- |
