@@ -545,6 +545,10 @@ xmake run spate_patterns
 `spate_dimensions` is Windows-only: it picks and pins cores through `GetLogicalProcessorInformationEx`.
 Everything else builds on any platform the toolchain supports.
 
+`spate_paths` covers two paths `spate_gbench` does not: bulk `write`/`read` vs element-wise
+`push`/`pop`, and `release` vs `release_lazy`. Run `xmake run spate_paths` (copy path) or
+`xmake run spate_paths lazy` (publication rate).
+
 The seven angles of the benchmark (one `BENCHMARK` group each, selectable by prefix with
 `--benchmark_filter`):
 

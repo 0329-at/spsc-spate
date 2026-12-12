@@ -516,6 +516,10 @@ xmake run spate_patterns
 
 `spate_dimensions` 仅限 Windows：它用 `GetLogicalProcessorInformationEx` 选核与绑核。其它 target 与平台无关。
 
+`spate_paths` 覆盖 `spate_gbench` 没有的两条路径：批量 `write`/`read` vs 逐元素
+`push`/`pop`，以及 `release` vs `release_lazy`。运行 `xmake run spate_paths`（拷贝路径）或
+`xmake run spate_paths lazy`（发布节奏）。
+
 基准的七个角度（每个一个 `BENCHMARK` 组，命名可用 `--benchmark_filter` 前缀筛选）：
 
 | 组 | 扫描对象 | 配置 |

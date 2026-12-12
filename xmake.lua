@@ -1,4 +1,4 @@
-﻿-- spate — 吞吐优先的有界 SPSC 环形队列（单头文件、单对象）。
+-- spate — 吞吐优先的有界 SPSC 环形队列（单头文件、单对象）。
 --
 -- target 一览：
 --   spate             头文件库本体（唯一需要安装/发布的 target）
@@ -88,6 +88,9 @@ if is_plat("windows") then
     setup_aux_target("spate_dimensions", "bench/compare_dimensions.cpp")
     add_third_party_includes()
 end
+
+-- 补充对照：批量 vs 逐元素、release vs release_lazy（spate_gbench 未覆盖）。
+setup_aux_target("spate_paths", "bench/compare_paths.cpp")
 
 -- 可运行示例：examples/ 下的每个 .cpp 都自带 main，`xmake run spate_<name>` 即可。
 for _, name in ipairs({"quickstart", "patterns"}) do
