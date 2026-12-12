@@ -1,13 +1,13 @@
-// yr_driver.cpp -- 三游标批量协议的主参数化驱动（有界、非自旋）
+﻿// sp_driver.cpp -- 三游标批量协议的主参数化驱动（有界、非自旋）
 //
 // 生产者：ROUNDS 轮，每轮 push BATCH 个再 flush；桥满则停。
 // 消费者：ROUNDS 轮，每轮 prefetch + 读尽本次窗口 + release。
 // 这样每个 prefetch 窗口都被完整消费，覆盖窗口快照语义。
 //
-// 命令行：genmc --v2 -- -DCAP=<2|4> -DROUNDS=<2..4> -DBATCH=<1|2> yr_driver.cpp
-#include "yring_model.hpp"
+// 命令行：genmc --v2 -- -DCAP=<2|4> -DROUNDS=<2..4> -DBATCH=<1|2> sp_driver.cpp
+#include "spate_model.hpp"
 
-using namespace yring_model;
+using namespace spate_model;
 
 static void* producer_main(void*) {
     for (int r = 0; r < ROUNDS; ++r) {

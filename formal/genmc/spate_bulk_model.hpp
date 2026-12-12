@@ -1,6 +1,6 @@
-// yring_bulk_model.hpp -- spsc::yring 的「批量 + 零拷贝」路径模型
+﻿// spate_bulk_model.hpp -- spsc::spate 的「批量 + 零拷贝」路径模型
 //
-// 补上 yring_model.hpp 未覆盖的部分：
+// 补上 spate_model.hpp 未覆盖的部分：
 //   write()/read()/drain()、reserve()/commit()、peek()/advance()、fill()
 //
 // 两个建模要点：
@@ -25,7 +25,7 @@
 #define BATCH 2
 #endif
 
-namespace yring_bulk_model {
+namespace spate_bulk_model {
 
 using size_type = std::size_t;
 constexpr size_type cap  = CAP;
@@ -177,4 +177,4 @@ inline void init() {
     cons = consumer{};
 }
 
-} // namespace yring_bulk_model
+} // namespace spate_bulk_model

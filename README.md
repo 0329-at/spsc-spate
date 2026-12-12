@@ -1,13 +1,13 @@
-# spsc::yring
+﻿# spsc::spate
 
 吞吐优先的**有界 SPSC 环形队列**：单一对象、单头文件、零依赖、无锁无等待。把 ypipe 风格的
 批量 flush / prefetch 用在固定容量环上，使**跨核同步的成本从 per-element 摊到 per-batch**。
 
 ```cpp
 // 示意：省略了 Msg 的定义、批次构造与 consume 的实现
-#include <spsc/yring.hpp>
+#include <spsc/spate.hpp>
 
-spsc::yring<Msg> q(4096);   // 一个对象，栈上或堆上都行
+spsc::spate<Msg> q(4096);   // 一个对象，栈上或堆上都行
 
 // 生产者线程
 for (auto& m : batch) q.push(m);   // 0 次原子操作
@@ -27,7 +27,7 @@ if (q.prefetch() > 0) {            // 1 次 acquire load 打开窗口
 | 容量 | 有界；请求值自动向上取整到最小的 2 的幂（下限 2） |
 | 阻塞语义 | 无：失败即返回 `false` / `0`，不自旋、不阻塞 |
 | 依赖 | **C++23**（`set_languages("cxx23")`）|
-| 文件 | 只有 `include/spsc/yring.hpp` |
+| 文件 | 只有 `include/spsc/spate.hpp` |
 | 所有权 | 无共享所有权：对象必须活得比两个线程久 |
 
 ---
@@ -50,7 +50,7 @@ if (q.prefetch() > 0) {            // 1 次 acquire load 打开窗口
 
 ## 1. 这是什么
 
-`spsc::yring` 是 [yring](https://crates.io/crates/yring)（Rust）设计的 C++ 移植：把 ZeroMQ 的
+`spsc::spate` 是 [yring](https://crates.io/crates/yring)（Rust）设计的 C++ 移植：把 ZeroMQ 的
 ypipe 思路——**批量发布、批量归还**——套在固定容量环上。它不追求单次操作的最低延迟，
 而是追求**吞吐**：一条线程尽量快地把数据推过去，另一条尽量快地把数据取走。
 
@@ -67,7 +67,7 @@ ypipe 思路——**批量发布、批量归还**——套在固定容量环上�
 ## 2. 为什么快
 
 一次队列穿越的代价主体不是负载拷贝，而是**缓存行迁移 + 原子发布的可见性代价**。
-在 `u64` 上测得的成本分解（见 `include/spsc/yring.hpp` 头部注释，i7-4700MQ）：
+在 `u64` 上测得的成本分解（见 `include/spsc/spate.hpp` 头部注释，i7-4700MQ）：
 
 | 成本项 | 单元素耗时 | 占比 |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ ypipe 思路——**批量发布、批量归还**——套在固定容量环上�
 
 ```cpp
 // quickstart.cpp — 生产 100 万个 u64，消费者只统计数量
-#include <spsc/yring.hpp>
+#include <spsc/spate.hpp>
 
 #include <algorithm>
 #include <cstddef>
@@ -119,7 +119,7 @@ int main() {
     constexpr std::size_t kBatch = 256;
     constexpr std::uint64_t kTotal = 1'000'000;
 
-    spsc::yring<std::uint64_t> q(kCap);
+    spsc::spate<std::uint64_t> q(kCap);
     std::uint64_t received = 0;
 
     std::thread consumer([&] {
@@ -167,7 +167,7 @@ int main() {
 ### 4.1 单元素：`push` / `flush` + `prefetch` / `pop` / `release`
 
 ```cpp
-std::uint64_t single_element(spsc::yring<std::uint64_t>& q, std::uint64_t v) {
+std::uint64_t single_element(spsc::spate<std::uint64_t>& q, std::uint64_t v) {
     if (q.push(v)) q.flush();          // 写成功才发布；失败时不要补 flush
     std::uint64_t sum = 0, out = 0;
     if (q.prefetch() == 0) return 0;   // 窗口里没有可见数据
@@ -183,13 +183,13 @@ std::uint64_t single_element(spsc::yring<std::uint64_t>& q, std::uint64_t v) {
 ### 4.2 批量写：`write` / `fill`
 
 ```cpp
-std::size_t bulk_write(spsc::yring<Quote>& q, const std::vector<Quote>& batch) {
+std::size_t bulk_write(spsc::spate<Quote>& q, const std::vector<Quote>& batch) {
     const std::size_t k = q.write(batch.data(), batch.size());  // 只搬入，不发布
     if (k != 0) q.flush();
     return k;                                                  // 0 表示环满
 }
 
-std::size_t bulk_fill(spsc::yring<Quote>& q, const std::vector<Quote>& batch) {
+std::size_t bulk_fill(spsc::spate<Quote>& q, const std::vector<Quote>& batch) {
     return q.fill(batch.data(), batch.size());                 // write + flush
 }
 ```
@@ -201,14 +201,14 @@ std::size_t bulk_fill(spsc::yring<Quote>& q, const std::vector<Quote>& batch) {
 ### 4.3 批量读：`read` / `drain`
 
 ```cpp
-std::size_t bulk_read(spsc::yring<Quote>& q, std::vector<Quote>& dst) {
+std::size_t bulk_read(spsc::spate<Quote>& q, std::vector<Quote>& dst) {
     if (q.prefetch() == 0) return 0;
     const std::size_t k = q.read(dst.data(), dst.size());      // 不超过已开窗口
     q.release();
     return k;
 }
 
-std::size_t bulk_drain(spsc::yring<Quote>& q, std::vector<Quote>& dst) {
+std::size_t bulk_drain(spsc::spate<Quote>& q, std::vector<Quote>& dst) {
     return q.drain(dst.data(), dst.size());                    // prefetch + read + release
 }
 ```
@@ -221,7 +221,7 @@ std::size_t bulk_drain(spsc::yring<Quote>& q, std::vector<Quote>& dst) {
 ### 4.4 零拷贝：`reserve` / `commit` + `peek` / `advance`
 
 ```cpp
-void zero_copy(spsc::yring<std::uint64_t>& q) {
+void zero_copy(spsc::spate<std::uint64_t>& q) {
     std::size_t n = 0;
     if (std::uint64_t* p = q.reserve(256, n); p != nullptr && n != 0) {
         for (std::size_t i = 0; i < n; ++i) p[i] = i;
@@ -252,18 +252,18 @@ void zero_copy(spsc::yring<std::uint64_t>& q) {
 
 ```cpp
 // 生产者线程结束时：flush + 置位 kProducerClosed（一次 release store）
-void producer_finish(spsc::yring<Quote>& q) {
+void producer_finish(spsc::spate<Quote>& q) {
     q.close();
 }
 
 // 消费者线程的退出条件：没有可见数据，且生产者已收工
-bool consumer_should_stop(spsc::yring<Quote>& q) {
+bool consumer_should_stop(spsc::spate<Quote>& q) {
     if (q.prefetch() != 0) return false;   // 还有数据，先取走
     return q.producer_closed();            // 已排空 + 生产者收工
 }
 
 // 消费者结束时（可选）：告知生产者「我不会再取数据了」
-void consumer_finish(spsc::yring<Quote>& q) {
+void consumer_finish(spsc::spate<Quote>& q) {
     q.close_from_consumer();
 }
 ```
@@ -287,8 +287,8 @@ void consumer_finish(spsc::yring<Quote>& q) {
 | 容量可传任意值 | 会自动 `std::bit_ceil` 到最小的 2 的幂（下限 2）；实际容量用 `capacity()` 查。只有大到无法规整时才会抛 `std::length_error` |
 | `capacity >= 4 * batch` | 否则生产端频繁撞满环，吞吐会塌陷（见 5.3） |
 | `T` 必须 nothrow 可析构、nothrow 可移动构造 | 编译期 `static_assert` |
-| 对象 64 B 对齐堆缓冲，自身 `alignas(SPSC_YRING_SEPARATION)` | 默认 128 B（x86-64 / aarch64 / ppc64），s390x 为 256 B，其它 64 B；用 `-DSPSC_YRING_SEPARATION=<n>` 覆盖 |
-| `SPSC_YRING_NOINLINE` | 覆盖冷路径 `refill()` 的 `noinline` 属性（默认按编译器自动选择） |
+| 对象 64 B 对齐堆缓冲，自身 `alignas(SPSC_SPATE_SEPARATION)` | 默认 128 B（x86-64 / aarch64 / ppc64），s390x 为 256 B，其它 64 B；用 `-DSPSC_SPATE_SEPARATION=<n>` 覆盖 |
+| `SPSC_SPATE_NOINLINE` | 覆盖冷路径 `refill()` 的 `noinline` 属性（默认按编译器自动选择） |
 
 ### 5.2 推荐起点
 
@@ -301,7 +301,7 @@ void consumer_finish(spsc::yring<Quote>& q) {
 
 ### 5.3 实测：批量大小（`u64`，`cap=4096`，ns/元素）
 
-| batch | **yring** | LFQueue_batch | rigtorp(-emu) | moodycamel(-emu) |
+| batch | **spate** | LFQueue_batch | rigtorp(-emu) | moodycamel(-emu) |
 | --- | --- | --- | --- | --- |
 | 1 | 46.5 | 49.1 | 10.1 | 12.9 |
 | 2 | 20.0 | 27.2 | 13.6 | 8.12 |
@@ -315,15 +315,15 @@ void consumer_finish(spsc::yring<Quote>& q) {
 | 512 | 1.39 | **0.885** | 14.4 | 10.8 |
 
 - `rigtorp` / `moodycamel` 没有批量 API，这里用逐元素循环**模拟**批量（后缀 `-emu`），
-  所以它们在这张表里天然吃亏；这张表读的是「yring 自己的曲线形状」，不是选型对比。
+  所以它们在这张表里天然吃亏；这张表读的是「spate 自己的曲线形状」，不是选型对比。
 - `batch <= 32` 不建议：每元素还要摊 3 ns 以上。`batch in {256, 512}` 是平台区。
-- 512 这一档 yring 落后于 LFQueue SPSCQueueBatch（真批量接口）：该档 `prod_full` 计数器
+- 512 这一档 spate 落后于 LFQueue SPSCQueueBatch（真批量接口）：该档 `prod_full` 计数器
   从 256 档的 5.1 万涨到 207 万，说明 `cap=4096` 只装得下 8 个 512 批，生产端已频繁撞满。
   要么降 batch，要么把 `cap` 提到 `>= 4 * batch`。
 
 ### 5.4 实测：容量（`u64`，`batch=64`，ns/元素）
 
-| capacity | **yring** | LFQueue_batch | moodycamel(-emu) | rigtorp(-emu) |
+| capacity | **spate** | LFQueue_batch | moodycamel(-emu) | rigtorp(-emu) |
 | --- | --- | --- | --- | --- |
 | 16 | 13.6 | 15.3 | 17.1 | 24.6 |
 | 64 | 4.94 | 6.47 | 12.4 | 19.4 |
@@ -358,7 +358,7 @@ void consumer_finish(spsc::yring<Quote>& q) {
 | 需要共享所有权（两端各自持有、谁最后一个走谁销毁） | — | 单一对象、无引用计数；对象必须活得比两条线程久 |
 | 需要运行时动态选队列实现 | — | 无虚函数、无 `std::function`：这是它能零原子的前提 |
 
-一句话：**如果你在一条线程里逐条轮询、每条都要立刻被对方看见，不要用 `spsc::yring`。**
+一句话：**如果你在一条线程里逐条轮询、每条都要立刻被对方看见，不要用 `spsc::spate`。**
 
 ## 7. 已知陷阱
 
@@ -431,15 +431,15 @@ if (q.push(v)) { q.flush(); }       // 只有真的写入了才发布
 
 细节与原始日志：
 
-- [`verify_genmc/yring/README.md`](verify_genmc/yring/README.md) — 主协议，含六条不变量的纸面证明与 GenMC 证据
-- [`verify_genmc/yring/README_bulk.md`](verify_genmc/yring/README_bulk.md) — 批量/零拷贝扩展，含「回绕截断是正确性前提」的反例
+- [`verify_genmc/spate/README.md`](verify_genmc/spate/README.md) — 主协议，含六条不变量的纸面证明与 GenMC 证据
+- [`verify_genmc/spate/README_bulk.md`](verify_genmc/spate/README_bulk.md) — 批量/零拷贝扩展，含「回绕截断是正确性前提」的反例
 
 这份验证在历史上抓到过的真 bug：批量 `memcpy` 没按缓冲区末尾截断——单元素路径不受影响，
 冒烟测试与双线程压测都没抓到，只有随机化差分与 GenMC 模型暴露了它。
 
 ### 8.2 GoogleTest：83 个用例
 
-`test/yring_gtest_api.cpp` 按公开 API 分组（Capacity / Visibility / Bounds / Wrap / Bulk /
+`test/spate_gtest_api.cpp` 按公开 API 分组（Capacity / Visibility / Bounds / Wrap / Bulk /
 ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite、83 个用例，
 其中四类不变量各有用例独立断言：
 
@@ -452,7 +452,7 @@ ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite
 
 ### 8.3 回归测试：400,089 条断言
 
-`test/yring_test.cpp` 是不用断言框架的差分回归：7 组功能用例（容量准入 / flush 可见性 / 满空边界 /
+`test/spate_test.cpp` 是不用断言框架的差分回归：7 组功能用例（容量准入 / flush 可见性 / 满空边界 /
 回绕 / 批量搬运 / 生命周期 / close）+ 零拷贝批量 + 2 个种子的随机化差分（对照 `std::deque`，
 覆盖回绕与部分成功）+ 4 组双线程大流量（batch 1/8/64/1024，最大 200 万元素），输出
 `400089 checks, 0 failures`。
@@ -461,18 +461,18 @@ ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite
 
 ```sh
 # 构建（三个目标：gtest 用例、回归测试、基准）
-xmake build -y spsc_yring_gtest spsc_yring_test spsc_yring_gbench
+xmake build -y spsc_spate_gtest spsc_spate_test spsc_spate_gbench
 
 # 83 个 API 正确性用例（0.1 s 量级）
-xmake run spsc_yring_gtest
+xmake run spsc_spate_gtest
 
 # 400,089 条断言的回归（含双线程压测，同样 0.1 s 量级）
-xmake run spsc_yring_test
+xmake run spsc_spate_test
 
 # 七组基准，按需筛选
-xmake run spsc_yring_gbench --benchmark_filter=Bulk
-xmake run spsc_yring_gbench --benchmark_filter='ZC/|Rtt/'
-xmake run spsc_yring_gbench --benchmark_filter=Cap
+xmake run spsc_spate_gbench --benchmark_filter=Bulk
+xmake run spsc_spate_gbench --benchmark_filter='ZC/|Rtt/'
+xmake run spsc_spate_gbench --benchmark_filter=Cap
 ```
 
 基准的七个角度（每个一个 `BENCHMARK` 组，命名可用 `--benchmark_filter` 前缀筛选）：
@@ -492,7 +492,7 @@ xmake run spsc_yring_gbench --benchmark_filter=Cap
 1. **gtest / benchmark 直接引用 xmake 包缓存里已装好的产物**，不要改回 `add_packages("gtest")` /
    `add_packages("benchmark")`——那会触发从源码重装，本机缺 Visual Studio 会失败。
    `xmake.lua` 里的 `_gtest` / `_bench` 就是干这个的。
-2. 基准的公平性约定写在 `bench/yring_gbench.cpp` 文件头：两端线程跨 iteration 复用、
+2. 基准的公平性约定写在 `bench/spate_gbench.cpp` 文件头：两端线程跨 iteration 复用、
    窗口边界用 `release`/`acquire` 的 gen 计数器握手（不计线程创建开销）、三线程绑三个
    不同物理核、每个 benchmark 先跑一次 4096 元素的校验窗口（`verify_errors` 计数器）。
    没有批量 API 的对手用逐元素循环模拟批量并标注 `-emu`。
@@ -503,18 +503,18 @@ xmake run spsc_yring_gbench --benchmark_filter=Cap
 
 | 数字 | 来源 |
 | --- | --- |
-| 0.17 ns / 3.9 ns 成本分解、`+35%`（37→55 ns）、`cap=256` 2.6–4.4 ns、`cap=4096` ~0.6 ns、零拷贝 1.9×/1.5×/1.2× | `include/spsc/yring.hpp` 头部注释记录的实测（i7-4700MQ） |
-| 5.3 / 5.4 / 2 节所有表格（Bulk、Cap、ZC、Rtt） | 本文档写作时在本机重跑 `bench/yring_gbench.cpp`（命令见下），`manual_time`，每组 `min_time=0.15 s`，取 gbench 上报的 `ns_per_elem` / `ns_per_rtt` |
+| 0.17 ns / 3.9 ns 成本分解、`+35%`（37→55 ns）、`cap=256` 2.6–4.4 ns、`cap=4096` ~0.6 ns、零拷贝 1.9×/1.5×/1.2× | `include/spsc/spate.hpp` 头部注释记录的实测（i7-4700MQ） |
+| 5.3 / 5.4 / 2 节所有表格（Bulk、Cap、ZC、Rtt） | 本文档写作时在本机重跑 `bench/spate_gbench.cpp`（命令见下），`manual_time`，每组 `min_time=0.15 s`，取 gbench 上报的 `ns_per_elem` / `ns_per_rtt` |
 | 历史交叉校验（量级一致、绝对值不同） | `bench/results_dimensions.csv`、`bench_opt_bulk/results_dimensions.csv`（`bench/compare_dimensions.cpp` 的多维度套件，4 轮中位数） |
-| GenMC 执行数 | `verify_genmc/yring/README.md`、`README_bulk.md` 的用例矩阵 |
-| 83 用例 / 400,089 断言 | `xmake run spsc_yring_gtest`、`xmake run spsc_yring_test` 的实际输出 |
+| GenMC 执行数 | `verify_genmc/spate/README.md`、`README_bulk.md` 的用例矩阵 |
+| 83 用例 / 400,089 断言 | `xmake run spsc_spate_gtest`、`xmake run spsc_spate_test` 的实际输出 |
 
 ```sh
-xmake run spsc_yring_gbench --benchmark_filter='Bulk/|Cap/'
-xmake run spsc_yring_gbench --benchmark_filter='Rtt/|ZC/'
+xmake run spsc_spate_gbench --benchmark_filter='Bulk/|Cap/'
+xmake run spsc_spate_gbench --benchmark_filter='Rtt/|ZC/'
 ```
 
-本机测量条件（`bench/yring_gbench.cpp` 打印）：`Run on (8 X 2394 MHz CPU s)`，
+本机测量条件（`bench/spate_gbench.cpp` 打印）：`Run on (8 X 2394 MHz CPU s)`，
 `logical_cpus=8 main_core=0 prod_core=2 cons_core=4`，即 8 个逻辑 CPU、三个线程分绑三个物理核。
 
 读数注意：本机是 2.4 GHz 的 8 线程机器，共享 L3 只有 6 MB，同一配置多次运行的离散度不小
@@ -527,7 +527,7 @@ xmake run spsc_yring_gbench --benchmark_filter='Rtt/|ZC/'
 
 | 方法 | 返回 | 说明 |
 | --- | --- | --- |
-| `explicit yring(size_type capacity)` | — | 请求容量向上规整到 2 的幂（最小 2），实际值见 `capacity()` |
+| `explicit spate(size_type capacity)` | — | 请求容量向上规整到 2 的幂（最小 2），实际值见 `capacity()` |
 | `bool push(const T&)` / `bool push(T&&)` | 是否写入 | 不发布；环满返回 `false` |
 | `size_type write(const T* src, size_type n)` | 实际写入数 | 不发布；可能部分成功 |
 | `size_type fill(const T* src, size_type n)` | 实际写入数 | `write + flush` |
@@ -558,8 +558,8 @@ xmake run spsc_yring_gbench --benchmark_filter='Rtt/|ZC/'
 | `empty()` / `available()` | 消费者侧窗口状态 |
 | `size_approx()` | 粗略长度，仅观测，不用于正确性 |
 | `producer_closed()` / `consumer_closed()` | 关闭标志（`acquire` 读） |
-| `yring_round_up(n)` | `constexpr`：把任意 n 规整到最小的 2 的幂（`< 2` 时返回 2），编译期可用 |
-| `yring_valid_capacity(n)` | `constexpr` 判定：`n >= 2` 且为 2 的幂 |
+| `spate_round_up(n)` | `constexpr`：把任意 n 规整到最小的 2 的幂（`< 2` 时返回 2），编译期可用 |
+| `spate_valid_capacity(n)` | `constexpr` 判定：`n >= 2` 且为 2 的幂 |
 
 ---
 

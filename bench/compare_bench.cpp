@@ -1,4 +1,4 @@
-// Cross-library SPSC benchmark: ours vs rigtorp vs moodycamel vs LFQueue.
+﻿// Cross-library SPSC benchmark: ours vs rigtorp vs moodycamel vs LFQueue.
 //
 // Methodology notes:
 //  * run-to-run noise on this machine is large, so libraries are interleaved
@@ -19,7 +19,7 @@
 //    Emulating bulk by looping single-element calls would be dishonest. Those
 //    sections therefore contain spsc alone and serve as an absolute performance
 //    reference for the new interfaces.
-#include <spsc/yring.hpp>
+#include <spsc/spate.hpp>
 
 #include <rigtorp/SPSCQueue.h>
 #include <readerwriterqueue.h>
@@ -115,10 +115,10 @@ u64 checksum(std::size_t n) {
 
 // --- adapters -------------------------------------------------------------
 
-// spsc::yring 的批次大小。生产者把写入先攒进自己的私有窗口，攒够 kAdaptiveBatch
+// spsc::spate 的批次大小。生产者把写入先攒进自己的私有窗口，攒够 kAdaptiveBatch
 // 个才做一次 release store 让消费者看见；消费者同样攒够（或把本次窗口读空）才做
 // 一次 release，把消费位置还给生产者。一次发布/归还要跨核搬一整条缓存行，成本
-// 固定；逐元素发布等于把这笔固定成本按元素支付，yring 的零原子写路径就白做了。
+// 固定；逐元素发布等于把这笔固定成本按元素支付，spate 的零原子写路径就白做了。
 //
 // 取 64 的理由：在容量 1024 的环上 64 个元素约占 1/16 环深，既能把发布成本摊销
 // 到每元素零点几 ns，又不会因为批次过大把可用深度吃光、拉高流水线气泡。批次取
@@ -127,7 +127,7 @@ u64 checksum(std::size_t n) {
 constexpr std::size_t kAdaptiveBatch = 64;
 
 struct ours_adapter {
-    spsc::yring<u64> q;
+    spsc::spate<u64> q;
     std::size_t pending_ = 0;     // 已写入但还没 flush 的元素数
     std::size_t unreleased_ = 0;  // 已消费但还没 release 的元素数
     static constexpr bool native_bulk = true;   // 原生 bulk API：write/read 一次搬一整段

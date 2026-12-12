@@ -1,12 +1,12 @@
-// 不变量 1：生产者写了但没 flush 的数据，消费者绝不能读到。
+﻿// 不变量 1：生产者写了但没 flush 的数据，消费者绝不能读到。
 //
 // 生产者写满 cap 个元素但一次 flush 都不做；消费者反复 prefetch/pop/release。
 // tail_ 从未前进 => 任何 prefetch 窗口都必须是空的。
 //
 // genmc --v2 -- -DCAP=<2|4> -DROUNDS=<2..4> sc_inv1_noflush.cpp
-#include "yring_model.hpp"
+#include "spate_model.hpp"
 
-using namespace yring_model;
+using namespace spate_model;
 
 static void* producer_main(void*) {
     for (size_type i = 0; i < cap; ++i) {

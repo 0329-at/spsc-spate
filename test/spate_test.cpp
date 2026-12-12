@@ -1,5 +1,5 @@
-// spsc::yring 回归测试：单一对象、吞吐优先、批量 flush/prefetch 协议。
-#include "spsc/yring.hpp"
+﻿// spsc::spate 回归测试：单一对象、吞吐优先、批量 flush/prefetch 协议。
+#include "spsc/spate.hpp"
 
 #include <cstdio>
 #include <cstdint>
@@ -26,19 +26,19 @@ static void test_capacity() {
     for (const Case c : {Case{0, 2}, Case{1, 2}, Case{2, 2}, Case{3, 4},
                          Case{5, 8}, Case{100, 128}, Case{1000, 1024},
                          Case{4096, 4096}, Case{4097, 8192}}) {
-        spsc::yring<int> q(c.req);
+        spsc::spate<int> q(c.req);
         CHECK(q.capacity() == c.want);
-        CHECK(spsc::yring_valid_capacity(q.capacity()));
+        CHECK(spsc::spate_valid_capacity(q.capacity()));
     }
-    static_assert(spsc::yring_round_up(0) == 2);
-    static_assert(spsc::yring_round_up(3) == 4);
-    static_assert(spsc::yring_round_up(4097) == 8192);
+    static_assert(spsc::spate_round_up(0) == 2);
+    static_assert(spsc::spate_round_up(3) == 4);
+    static_assert(spsc::spate_round_up(4097) == 8192);
 }
 
 // 2. flush 前不可见 / flush 后可见
 static void test_visibility() {
     std::printf("[2] flush 可见性\n");
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     CHECK(q.push(1));
     CHECK(q.push(2));
     CHECK(q.prefetch() == 0);        // 未 flush，消费者看不到
@@ -56,7 +56,7 @@ static void test_visibility() {
 // 3. 满 / 空 边界
 static void test_bounds() {
     std::printf("[3] 满/空边界\n");
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     for (int i = 0; i < 4; ++i) CHECK(q.push(i));
     CHECK(!q.push(99));              // 满
     q.flush();
@@ -73,7 +73,7 @@ static void test_bounds() {
 // 4. 回绕：跨圈 10 万次，序号严格递增
 static void test_wrap() {
     std::printf("[4] 回绕\n");
-    spsc::yring<std::uint64_t> q(8);
+    spsc::spate<std::uint64_t> q(8);
     std::uint64_t next = 0;
     for (int round = 0; round < 100000; ++round) {
         CHECK(q.push(next));
@@ -90,7 +90,7 @@ static void test_wrap() {
 // 5. 批量 write / read
 static void test_bulk() {
     std::printf("[5] 批量 write/read\n");
-    spsc::yring<std::uint64_t> q(16);
+    spsc::spate<std::uint64_t> q(16);
     std::vector<std::uint64_t> src(16), dst(16);
     for (std::size_t i = 0; i < 16; ++i) src[i] = i * 3;
     CHECK(q.write(src.data(), 16) == 16);
@@ -120,7 +120,7 @@ static void test_lifetime() {
     std::printf("[6] 非平凡类型生命周期\n");
     Tracked::live = 0;
     {
-        spsc::yring<Tracked> q(8);
+        spsc::spate<Tracked> q(8);
         for (int i = 0; i < 5; ++i) CHECK(q.push(Tracked("x")));
         q.flush();
         CHECK(q.prefetch() == 5);
@@ -135,7 +135,7 @@ static void test_lifetime() {
 // 7. close 语义
 static void test_close() {
     std::printf("[7] close 语义\n");
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     CHECK(q.push(1));
     CHECK(!q.producer_closed());
     q.close();
@@ -152,7 +152,7 @@ static void test_close() {
 static void test_model(unsigned seed) {
     std::printf("[8] 随机化差分\n");
     constexpr std::size_t CAP = 8;
-    spsc::yring<int> q(CAP);
+    spsc::spate<int> q(CAP);
     std::deque<int> ref;
     std::mt19937 rng(seed);
     int next = 0;
@@ -205,7 +205,7 @@ static void test_model(unsigned seed) {
 // 8b. 零拷贝批量（reserve/commit + peek/advance），含跨回绕截断
 static void test_zero_copy() {
     std::printf("[8b] 零拷贝批量\n");
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
 
     // 空环：reserve 应给出整段 8 个
     std::size_t n = 0;
@@ -262,7 +262,7 @@ static void test_zero_copy() {
 template <std::size_t B>
 static void test_threaded(std::uint64_t total) {
     std::printf("[9] 双线程 batch=%zu\n", B);
-    spsc::yring<std::uint64_t> q(1024);
+    spsc::spate<std::uint64_t> q(1024);
     std::atomic<long long> bad{0};
     std::thread cons([&] {
         std::uint64_t expect = 0;

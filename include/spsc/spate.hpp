@@ -1,4 +1,4 @@
-// spsc::yring — throughput-first bounded SPSC ring, as a SINGLE object.
+﻿// spsc::spate — throughput-first bounded SPSC ring, as a SINGLE object.
 //
 // API follows yring (Rust, crates.io/yring), which applies ZeroMQ's ypipe
 // batched-flush/prefetch idea to a fixed-capacity ring. Shared-memory traffic
@@ -11,7 +11,7 @@
 //   q.push(v)        0 atomics             q.pop(v)       0 atomics
 //   q.flush()        1 release store       q.release()    1 release store
 //
-//   auto q = spsc::yring<Msg>(4096);        // one object, stack or heap
+//   auto q = spsc::spate<Msg>(4096);        // one object, stack or heap
 //
 //   std::thread prod([&]{
 //       for (auto& m : batch) q.push(m);    // zero atomics
@@ -93,24 +93,24 @@
 #include <type_traits>
 #include <utility>
 
-#ifndef SPSC_YRING_SEPARATION
+#ifndef SPSC_SPATE_SEPARATION
 #    if defined(__s390x__)
-#        define SPSC_YRING_SEPARATION 256
+#        define SPSC_SPATE_SEPARATION 256
 #    elif defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || \
         defined(_M_ARM64) || defined(__powerpc64__)
-#        define SPSC_YRING_SEPARATION 128
+#        define SPSC_SPATE_SEPARATION 128
 #    else
-#        define SPSC_YRING_SEPARATION 64
+#        define SPSC_SPATE_SEPARATION 64
 #    endif
 #endif
 
-#if !defined(SPSC_YRING_NOINLINE)
+#if !defined(SPSC_SPATE_NOINLINE)
 #    if defined(_MSC_VER)
-#        define SPSC_YRING_NOINLINE __declspec(noinline)
+#        define SPSC_SPATE_NOINLINE __declspec(noinline)
 #    elif defined(__GNUC__) || defined(__clang__)
-#        define SPSC_YRING_NOINLINE __attribute__((noinline))
+#        define SPSC_SPATE_NOINLINE __attribute__((noinline))
 #    else
-#        define SPSC_YRING_NOINLINE
+#        define SPSC_SPATE_NOINLINE
 #    endif
 #endif
 
@@ -123,22 +123,22 @@ using ysize_type = std::size_t;
 // 用 std::bit_ceil 而不是手写循环：GCC/Clang/MSVC 都把它编译成一条
 // lzcnt/bsr 指令（O(1)），没有分支。0 与 1 都规整到 2 —— 容量 1 无法区分
 // 「空」和「满」，所以下面不再需要单独拒绝它。
-[[nodiscard]] constexpr ysize_type yring_round_up(ysize_type n) noexcept {
+[[nodiscard]] constexpr ysize_type spate_round_up(ysize_type n) noexcept {
     return n < 2 ? ysize_type{2} : std::bit_ceil(n);
 }
 
 // 判断一个值是否已经是合法的（已规整的）容量：>= 2 且是 2 的幂。
-[[nodiscard]] constexpr bool yring_valid_capacity(ysize_type n) noexcept {
+[[nodiscard]] constexpr bool spate_valid_capacity(ysize_type n) noexcept {
     return n >= 2 && (n & (n - 1)) == 0;
 }
 
 // 吞吐优先的有界 SPSC 环形队列。单一对象，两端用不同的方法。
 template <class T>
-class alignas(SPSC_YRING_SEPARATION) yring {
+class alignas(SPSC_SPATE_SEPARATION) spate {
     static_assert(std::is_nothrow_destructible_v<T>,
-                  "spsc::yring<T>: T must have a nothrow destructor");
+                  "spsc::spate<T>: T must have a nothrow destructor");
     static_assert(std::is_nothrow_move_constructible_v<T>,
-                  "spsc::yring<T>: T must be nothrow move constructible");
+                  "spsc::spate<T>: T must be nothrow move constructible");
 
 public:
     using value_type = T;
@@ -146,14 +146,14 @@ public:
 
     // 请求容量会被向上取整到最小的 2 的幂（且 >= 2）。
     // 想确认实际容量请用 capacity()。
-    explicit yring(size_type capacity)
-        : cap_(yring_round_up(capacity)), mask_(cap_ - 1) {
+    explicit spate(size_type capacity)
+        : cap_(spate_round_up(capacity)), mask_(cap_ - 1) {
         // 请求量超出可表示的索引范围时，round-up 会溢出；这是唯一还会失败的
         // 情形（正常用法不会触发）。
         if (cap_ < capacity) {
 #if !defined(SPSC_NO_EXCEPTIONS)
             throw std::length_error(
-                "spsc::yring: capacity is too large to round up");
+                "spsc::spate: capacity is too large to round up");
 #else
             std::abort();
 #endif
@@ -165,7 +165,7 @@ public:
                                              std::align_val_t{buf_alignment}));
     }
 
-    ~yring() {
+    ~spate() {
         // 销毁所有已构造但尚未被消费的元素：已消费区间是 [0, ccursor_)，
         // 已构造区间是 [0, pcursor_)。
         if constexpr (!std::is_trivially_destructible_v<T>) {
@@ -176,10 +176,10 @@ public:
         ::operator delete(static_cast<void*>(buf_), std::align_val_t{buf_alignment});
     }
 
-    yring(const yring&) = delete;
-    yring& operator=(const yring&) = delete;
-    yring(yring&&) = delete;
-    yring& operator=(yring&&) = delete;
+    spate(const spate&) = delete;
+    spate& operator=(const spate&) = delete;
+    spate(spate&&) = delete;
+    spate& operator=(spate&&) = delete;
 
     // ===================== producer role (one thread) =====================
 
@@ -254,7 +254,7 @@ public:
     void commit(size_type k) noexcept
         requires std::is_trivially_copyable_v<T> {
         assert(k <= reserved_ &&
-               "spsc::yring::commit(): k exceeds the reserved window");
+               "spsc::spate::commit(): k exceeds the reserved window");
         reserved_ = 0;
         pcursor_ += k;
     }
@@ -356,7 +356,7 @@ public:
     void advance(size_type k) noexcept
         requires std::is_trivially_copyable_v<T> {
         assert(k <= peeked_ &&
-               "spsc::yring::advance(): k exceeds the peeked window");
+               "spsc::spate::advance(): k exceeds the peeked window");
         peeked_ = 0;
         ccursor_ += k;
     }
@@ -405,7 +405,7 @@ private:
         alignof(T) > 64 ? alignof(T) : 64;
 
     // 冷路径：窗口耗尽时重新读取消费者位置，重算可写上界。
-    [[nodiscard]] SPSC_YRING_NOINLINE bool refill() noexcept {
+    [[nodiscard]] SPSC_SPATE_NOINLINE bool refill() noexcept {
         const size_type head = head_.load(std::memory_order_acquire);
         if (pcursor_ - head >= cap_) return false;   // 环满
         plimit_ = head + cap_;
@@ -455,19 +455,19 @@ private:
     T* buf_;
 
     // ---- consumer-owned boundary: written by consumer, read by producer ----
-    alignas(SPSC_YRING_SEPARATION) std::atomic<size_type> head_{0};
+    alignas(SPSC_SPATE_SEPARATION) std::atomic<size_type> head_{0};
     // ---- producer-owned boundary: written by producer, read by consumer ----
-    alignas(SPSC_YRING_SEPARATION) std::atomic<size_type> tail_{0};
+    alignas(SPSC_SPATE_SEPARATION) std::atomic<size_type> tail_{0};
     // ---- close flags ----
-    alignas(SPSC_YRING_SEPARATION) std::atomic<unsigned> flags_{0};
+    alignas(SPSC_SPATE_SEPARATION) std::atomic<unsigned> flags_{0};
 
     // ---- producer private (single-thread, no atomics needed) ----
-    alignas(SPSC_YRING_SEPARATION) size_type pcursor_{0};
+    alignas(SPSC_SPATE_SEPARATION) size_type pcursor_{0};
     size_type plimit_{0};
     size_type reserved_{0};   // reserve() 给出、尚未 commit() 的数量
 
     // ---- consumer private (single-thread, no atomics needed) ----
-    alignas(SPSC_YRING_SEPARATION) size_type ccursor_{0};
+    alignas(SPSC_SPATE_SEPARATION) size_type ccursor_{0};
     size_type cwindow_{0};
     size_type peeked_{0};     // peek() 给出、尚未 advance() 的数量
     size_type released_{0};   // 已发布给生产者的 head 值（避免重复 store）

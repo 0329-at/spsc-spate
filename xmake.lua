@@ -1,4 +1,4 @@
-add_rules("mode.debug", "mode.release")
+﻿add_rules("mode.debug", "mode.release")
 
 set_toolchains("mingw")
 set_languages("cxx23")
@@ -49,12 +49,12 @@ target("spsc_dimensions")
         "third_party/LFQueue-master/include")
     set_optimize("fastest")
 
--- 回归测试：单一对象吞吐优先队列（yring 风格批量 flush/prefetch）。
--- `xmake build spsc_yring_test && xmake run spsc_yring_test`，失败即非 0 退出。
-target("spsc_yring_test")
+-- 回归测试：单一对象吞吐优先队列（spate 风格批量 flush/prefetch）。
+-- `xmake build spsc_spate_test && xmake run spsc_spate_test`，失败即非 0 退出。
+target("spsc_spate_test")
     set_kind("binary")
     add_deps("spsc")
-    add_files("test/yring_test.cpp")
+    add_files("test/spate_test.cpp")
     add_includedirs("include")
     set_optimize("fastest")
     add_cxflags("-Wall", "-Wextra")
@@ -73,15 +73,15 @@ local _base = path.join(os.getenv("LOCALAPPDATA") or (os.getenv("USERPROFILE") .
 local _gtest = _pkg_dir(_base .. "/g/gtest/v1.18.0")
 local _bench = _pkg_dir(_base .. "/b/benchmark/v1.9.5")
 
--- yring 的 Google Benchmark 多角度对比（批量扫描 / 元素大小 / 容量扫描 /
+-- spate 的 Google Benchmark 多角度对比（批量扫描 / 元素大小 / 容量扫描 /
 -- 零拷贝 vs 拷贝 / 单元素往返延迟 / 生产消费速率失配 / 稳定性）。
--- 与 spsc_yring_gtest 一样，直接引用 xmake 包缓存里已装好的 benchmark 1.9.5
+-- 与 spsc_spate_gtest 一样，直接引用 xmake 包缓存里已装好的 benchmark 1.9.5
 -- 产物：`add_packages("benchmark")` 会触发从源码重装（缺 Visual Studio）而失败。
--- `xmake build -y spsc_yring_gbench && xmake run spsc_yring_gbench --benchmark_filter=Bulk`
-target("spsc_yring_gbench")
+-- `xmake build -y spsc_spate_gbench && xmake run spsc_spate_gbench --benchmark_filter=Bulk`
+target("spsc_spate_gbench")
     set_kind("binary")
     add_deps("spsc")
-    add_files("bench/yring_gbench.cpp")
+    add_files("bench/spate_gbench.cpp")
     add_includedirs(
         "include",
         "third_party/SPSCQueue-master/include",
@@ -100,11 +100,11 @@ target("spsc_yring_gbench")
 -- Wrap / Bulk / ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），
 -- 每组都含正常路径与边界，并独立断言 flush 可见性 / 窗口快照 / release 复用 /
 -- 未 flush 不可读 这四类不变量。
--- `xmake build -y spsc_yring_gtest && xmake run spsc_yring_gtest`。
-target("spsc_yring_gtest")
+-- `xmake build -y spsc_spate_gtest && xmake run spsc_spate_gtest`。
+target("spsc_spate_gtest")
     set_kind("binary")
     add_deps("spsc")
-    add_files("test/yring_gtest_api.cpp")
+    add_files("test/spate_gtest_api.cpp")
     add_includedirs("include")
     if _gtest then
         add_includedirs(_gtest .. "/include")

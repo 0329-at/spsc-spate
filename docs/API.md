@@ -1,14 +1,14 @@
-# `spsc::yring<T>` API 参考
+﻿# `spsc::spate<T>` API 参考
 
 | 项 | 值 |
 | --- | --- |
-| 头文件 | [`include/spsc/yring.hpp`](../include/spsc/yring.hpp) |
+| 头文件 | [`include/spsc/spate.hpp`](../include/spsc/spate.hpp) |
 | 命名空间 | `spsc` |
 | 语言标准 | **C++23**（`std::bit_ceil`、`std::assume_aligned`、`requires`、`std::construct_at`） |
-| 形式化验证记录 | [`verify_genmc/yring/README.md`](../verify_genmc/yring/README.md)、[`verify_genmc/yring/README_bulk.md`](../verify_genmc/yring/README_bulk.md) |
-| 行为测试 | [`test/yring_gtest_api.cpp`](../test/yring_gtest_api.cpp)（83 个用例） |
+| 形式化验证记录 | [`verify_genmc/spate/README.md`](../verify_genmc/spate/README.md)、[`verify_genmc/spate/README_bulk.md`](../verify_genmc/spate/README_bulk.md) |
+| 行为测试 | [`test/spate_gtest_api.cpp`](../test/spate_gtest_api.cpp)（83 个用例） |
 
-`spsc::yring<T>` 是一个**吞吐优先**的有界单生产者/单消费者（SPSC）环形队列，以单一对象
+`spsc::spate<T>` 是一个**吞吐优先**的有界单生产者/单消费者（SPSC）环形队列，以单一对象
 （不是两端各自持有句柄）的形式存在。它的核心设计是把跨核同步的成本从「每元素一次」
 摊薄到「每批一次」：元素级操作 `push` / `pop` **不产生任何原子操作**，只有批次边界上的
 `flush()` 与 `release()` 各产生**一次** release store。
@@ -46,7 +46,7 @@ q.flush()        1 release store         q.release()    1 release store
 
 ## 1. 概览
 
-一个 `yring` 对象由两端共享，但两端只通过**不同名字的方法**访问它。跨线程状态只有三个
+一个 `spate` 对象由两端共享，但两端只通过**不同名字的方法**访问它。跨线程状态只有三个
 `std::atomic` 成员：
 
 | 原子成员 | 写者 | 读者 | 作用 |
@@ -66,7 +66,7 @@ q.flush()        1 release store         q.release()    1 release store
 | 生产者（仅生产线程） | `push`（两次重载）、`write`、`fill`、`reserve`、`commit`、`flush`、`close`、`pending` |
 | 消费者（仅消费线程） | `prefetch`、`pop`、`read`、`drain`、`peek`、`advance`、`release`、`close_from_consumer` |
 | 查询 | `capacity`、`empty`、`available`、`producer_closed`、`consumer_closed`、`size_approx` |
-| 自由符号 | `yring_valid_capacity`、`spsc::ysize_type`、`yring<T>::value_type`、`yring<T>::size_type` |
+| 自由符号 | `spate_valid_capacity`、`spsc::ysize_type`、`spate<T>::value_type`、`spate<T>::size_type` |
 
 三条最短的正确用法（三条等价式，全文反复引用）：
 
@@ -87,7 +87,7 @@ q.flush()        1 release store         q.release()    1 release store
 
 ### 2.1 角色划分
 
-`yring` 有且只有两个角色，**每个角色恰由一条线程承担**：
+`spate` 有且只有两个角色，**每个角色恰由一条线程承担**：
 
 - **生产线程（producer）**：唯一允许推进 `pcursor_` / `plimit_` / `reserved_` 并写入 `buf_` 的线程。
 - **消费线程（consumer）**：唯一允许推进 `ccursor_` / `cwindow_` / `peeked_` / `released_`，并读取、
@@ -155,10 +155,10 @@ q.flush()        1 release store         q.release()    1 release store
 
 ### 2.3 对象生命周期
 
-- `yring` 对象**必须比两条线程都活得久**。库里没有任何共享所有权或引用计数——这正是它没有额外
+- `spate` 对象**必须比两条线程都活得久**。库里没有任何共享所有权或引用计数——这正是它没有额外
   原子流量的代价。
 - 构造必须发生在两端开始访问之前；析构必须发生在两端都结束之后（通常是两次 `join` 之后）。
-- 对象不可拷贝、不可移动（见 [6.3](#63-yringt（类模板）)），因此不存在「搬移对象后旧地址仍被线程使用」的陷阱。
+- 对象不可拷贝、不可移动（见 [6.3](#63-spatet（类模板）)），因此不存在「搬移对象后旧地址仍被线程使用」的陷阱。
 - 两端的关闭**彼此独立**：`close()` 只表示生产者不会再发布新数据，`close_from_consumer()` 只表示消费者
   不会再取数据。二者都不阻断对方继续操作数据通路（见 [8.8](#88-close)、[9.8](#98-close_from_consumer)）。
 
@@ -238,7 +238,7 @@ acquire，因此一端 `close*()` 之后另一端**一定**能读到该位，并
 
 ### 3.5 GenMC 反例证据
 
-上面每一条「必须 release / 必须 acquire」的论断都有对应的破坏实验（`verify_genmc/yring/README.md`
+上面每一条「必须 release / 必须 acquire」的论断都有对应的破坏实验（`verify_genmc/spate/README.md`
 第 4 节）。把任一内存序改弱，GenMC 立刻在 `buf_` 上报 `Non-atomic race`：
 
 | 破坏 | 做法 | GenMC 结果 |
@@ -297,14 +297,14 @@ B4/B5 的检出条件值得记一笔：`CAP=2 ROUNDS=2` **检不出来**（`refi
 
 | 宏 | 默认值 | 作用 | 影响的符号 |
 | --- | --- | --- | --- |
-| `SPSC_YRING_SEPARATION` | `__s390x__` 为 256；`__x86_64__` / `_M_X64` / `__aarch64__` / `_M_ARM64` / `__powerpc64__` 为 128；其余为 64 | 缓存行分离粒度（字节） | 类本体的 `alignas`，以及每个状态分组的起始对齐 |
-| `SPSC_YRING_NOINLINE` | MSVC 为 `__declspec(noinline)`；GCC/Clang 为 `__attribute__((noinline))`；否则为空 | 禁止内联 | 只作用于私有冷路径 `refill()`，避免把「重算窗口」的代码挤进 `push` 热路径 |
-| `SPSC_NO_EXCEPTIONS` | 未定义 | 去掉构造期的抛异常路径 | `yring(size_type)` 在容量非法时由 `throw std::invalid_argument` 改为 `std::abort()` |
+| `SPSC_SPATE_SEPARATION` | `__s390x__` 为 256；`__x86_64__` / `_M_X64` / `__aarch64__` / `_M_ARM64` / `__powerpc64__` 为 128；其余为 64 | 缓存行分离粒度（字节） | 类本体的 `alignas`，以及每个状态分组的起始对齐 |
+| `SPSC_SPATE_NOINLINE` | MSVC 为 `__declspec(noinline)`；GCC/Clang 为 `__attribute__((noinline))`；否则为空 | 禁止内联 | 只作用于私有冷路径 `refill()`，避免把「重算窗口」的代码挤进 `push` 热路径 |
+| `SPSC_NO_EXCEPTIONS` | 未定义 | 去掉构造期的抛异常路径 | `spate(size_type)` 在容量非法时由 `throw std::invalid_argument` 改为 `std::abort()` |
 
-`SPSC_YRING_SEPARATION` 的实际效果：对象内部被切成 6 个互相独立对齐的块——
+`SPSC_SPATE_SEPARATION` 的实际效果：对象内部被切成 6 个互相独立对齐的块——
 `cap_/mask_/buf_`、`head_`、`tail_`、`flags_`、生产者组（`pcursor_/plimit_/reserved_`）、
 消费者组（`ccursor_/cwindow_/peeked_/released_`）。在 x86-64（默认 128）上实测
-`sizeof(spsc::yring<int>) == 768`、`alignof == 128`，正好是 6 × 128。
+`sizeof(spsc::spate<int>) == 768`、`alignof == 128`，正好是 6 × 128。
 调小它能省内存，但会让 `head_` 与 `tail_` 落进同一缓存行、彼此冲刷——那正是分离要避免的事。
 
 `SPSC_NO_EXCEPTIONS` 只影响容量校验这一处，**不改变** `::operator new` 的失败行为：分配失败时库不做兜底
@@ -323,14 +323,14 @@ namespace spsc { using ysize_type = std::size_t; }
 
 命名空间级别名，所有游标与容量的类型。它不是模板参数，也不可替换：容量上限就是 `size_t` 的表示范围。
 
-### 6.2 `yring_round_up`
+### 6.2 `spate_round_up`
 
-#### `yring_round_up(ysize_type n)`
+#### `spate_round_up(ysize_type n)`
 
 **原型**
 
 ```cpp
-[[nodiscard]] constexpr ysize_type yring_round_up(ysize_type n) noexcept;
+[[nodiscard]] constexpr ysize_type spate_round_up(ysize_type n) noexcept;
 ```
 
 **效果**：把任意请求容量向上取整到**最小的 2 的幂**，且结果不小于 2。
@@ -348,38 +348,38 @@ namespace spsc { using ysize_type = std::size_t; }
 
 **复杂度**：O(1)，0 个原子操作；`constexpr`，可在编译期求值。
 
-**前置条件 / 后置条件**：无副作用。结果总是满足 `yring_valid_capacity`。
+**前置条件 / 后置条件**：无副作用。结果总是满足 `spate_valid_capacity`。
 
 **示例**
 
 ```cpp
 void demo_round_up() {
-    static_assert(spsc::yring_round_up(0) == 2);
-    static_assert(spsc::yring_round_up(1) == 2);
-    static_assert(spsc::yring_round_up(3) == 4);
-    static_assert(spsc::yring_round_up(1000) == 1024);
-    static_assert(spsc::yring_round_up(4096) == 4096);
+    static_assert(spsc::spate_round_up(0) == 2);
+    static_assert(spsc::spate_round_up(1) == 2);
+    static_assert(spsc::spate_round_up(3) == 4);
+    static_assert(spsc::spate_round_up(1000) == 1024);
+    static_assert(spsc::spate_round_up(4096) == 4096);
 }
 ```
 
-**另见**：[`yring` 构造函数](#61-explicit-yringsize_type-capacity)、[`capacity`](#104-capacity)、[`yring_valid_capacity`](#63-yring_valid_capacity)。
+**另见**：[`spate` 构造函数](#61-explicit-spatesize_type-capacity)、[`capacity`](#104-capacity)、[`spate_valid_capacity`](#63-spate_valid_capacity)。
 
 ---
 
-### 6.3 `yring_valid_capacity`
+### 6.3 `spate_valid_capacity`
 
-#### `yring_valid_capacity(ysize_type n)`
+#### `spate_valid_capacity(ysize_type n)`
 
 **原型**
 
 ```cpp
-[[nodiscard]] constexpr bool yring_valid_capacity(ysize_type n) noexcept;
+[[nodiscard]] constexpr bool spate_valid_capacity(ysize_type n) noexcept;
 ```
 
 **效果**：判断 `n` 是否**已经**是一个规整好的容量：`n >= 2` 且是 2 的幂。
 
 注意它不判断「构造会不会成功」——构造函数现在接受任意容量并自动规整
-（见 [`yring_round_up`](#62-yring_round_up)）。这个函数用于校验一个**已存在的**容量值，
+（见 [`spate_round_up`](#62-spate_round_up)）。这个函数用于校验一个**已存在的**容量值，
 例如 `q.capacity()` 的返回值，或用 `static_assert` 检查编译期常量。
 
 **参数**：`n` —— 待检查的容量（元素个数）。无前置条件。
@@ -396,23 +396,23 @@ void demo_round_up() {
 
 ```cpp
 void demo_valid_capacity() {
-    static_assert(spsc::yring_valid_capacity(2));
-    static_assert(spsc::yring_valid_capacity(4096));
-    static_assert(!spsc::yring_valid_capacity(0));
-    static_assert(!spsc::yring_valid_capacity(1));
-    static_assert(!spsc::yring_valid_capacity(3));
+    static_assert(spsc::spate_valid_capacity(2));
+    static_assert(spsc::spate_valid_capacity(4096));
+    static_assert(!spsc::spate_valid_capacity(0));
+    static_assert(!spsc::spate_valid_capacity(1));
+    static_assert(!spsc::spate_valid_capacity(3));
 
     // 任意请求都会被规整，构造后的 capacity() 一定满足这个谓词
-    spsc::yring<int> q(1000);
-    static_assert(spsc::yring_valid_capacity(1024));
+    spsc::spate<int> q(1000);
+    static_assert(spsc::spate_valid_capacity(1024));
     (void)q;
     }
 }
 ```
 
-**另见**：[`yring(size_type capacity)`](#71-yringsize_type-capacity)、[`capacity`](#101-capacity)。
+**另见**：[`spate(size_type capacity)`](#71-spatesize_type-capacity)、[`capacity`](#101-capacity)。
 
-### 6.3 `yring<T>`（类模板）
+### 6.3 `spate<T>`（类模板）
 
 **原型**
 
@@ -420,17 +420,17 @@ void demo_valid_capacity() {
 namespace spsc {
 
 template <class T>
-class alignas(SPSC_YRING_SEPARATION) yring {
+class alignas(SPSC_SPATE_SEPARATION) spate {
     static_assert(std::is_nothrow_destructible_v<T>,
-                  "spsc::yring<T>: T must have a nothrow destructor");
+                  "spsc::spate<T>: T must have a nothrow destructor");
     static_assert(std::is_nothrow_move_constructible_v<T>,
-                  "spsc::yring<T>: T must be nothrow move constructible");
+                  "spsc::spate<T>: T must be nothrow move constructible");
 
 public:
     using value_type = T;
     using size_type  = ysize_type;   // == std::size_t
 
-    explicit yring(size_type capacity);
+    explicit spate(size_type capacity);
 
     // ... 其余成员函数见第 7-10 节；拷贝/移动操作全部 = delete（见下文）
 };
@@ -451,7 +451,7 @@ public:
 
 **布局与对齐**：
 
-- 类本体的 `alignas(SPSC_YRING_SEPARATION)`：整个对象按 128（x86-64 默认值）对齐，可安全放在栈、
+- 类本体的 `alignas(SPSC_SPATE_SEPARATION)`：整个对象按 128（x86-64 默认值）对齐，可安全放在栈、
   堆（`new` / `std::make_unique`）或 `alignas` 修饰的静态存储上。
 - 内部再按同一粒度切成 6 个块，避免 `head_` 与 `tail_` 落进同一缓存行（伪共享）。
 - 缓冲区 `buf_` 独立分配：`::operator new(sizeof(T) * capacity, std::align_val_t{64})`，
@@ -463,14 +463,14 @@ public:
 **特殊成员函数**：
 
 ```cpp
-yring(const yring&)            = delete;   // 不可拷贝构造
-yring& operator=(const yring&) = delete;   // 不可拷贝赋值
-yring(yring&&)                 = delete;   // 不可移动构造
-yring& operator=(yring&&)      = delete;   // 不可移动赋值
+spate(const spate&)            = delete;   // 不可拷贝构造
+spate& operator=(const spate&) = delete;   // 不可拷贝赋值
+spate(spate&&)                 = delete;   // 不可移动构造
+spate& operator=(spate&&)      = delete;   // 不可移动赋值
 ```
 
 不可拷贝不可移动是设计决定：两端持有的是**同一个对象地址**，拷贝或搬移都会让其中一端指向废弃内存。
-要共享，用 `std::unique_ptr<yring<T>>`，或者把对象放在两端共同的栈作用域里。
+要共享，用 `std::unique_ptr<spate<T>>`，或者把对象放在两端共同的栈作用域里。
 
 **示例**
 
@@ -478,13 +478,13 @@ yring& operator=(yring&&)      = delete;   // 不可移动赋值
 #include <type_traits>
 
 void demo_aliases() {
-    static_assert(std::is_same_v<spsc::yring<int>::value_type, int>);
-    static_assert(std::is_same_v<spsc::yring<int>::size_type, std::size_t>);
-    static_assert(!std::is_copy_constructible_v<spsc::yring<int>>);
-    static_assert(!std::is_move_constructible_v<spsc::yring<int>>);
-    static_assert(!std::is_copy_assignable_v<spsc::yring<int>>);
-    static_assert(!std::is_move_assignable_v<spsc::yring<int>>);
-    static_assert(alignof(spsc::yring<int>) >= 64);
+    static_assert(std::is_same_v<spsc::spate<int>::value_type, int>);
+    static_assert(std::is_same_v<spsc::spate<int>::size_type, std::size_t>);
+    static_assert(!std::is_copy_constructible_v<spsc::spate<int>>);
+    static_assert(!std::is_move_constructible_v<spsc::spate<int>>);
+    static_assert(!std::is_copy_assignable_v<spsc::spate<int>>);
+    static_assert(!std::is_move_assignable_v<spsc::spate<int>>);
+    static_assert(alignof(spsc::spate<int>) >= 64);
 }
 ```
 
@@ -494,18 +494,18 @@ void demo_aliases() {
 
 ## 7. 构造与析构
 
-### 7.1 `yring(size_type capacity)`
+### 7.1 `spate(size_type capacity)`
 
 **原型**
 
 ```cpp
-explicit yring(size_type capacity);
+explicit spate(size_type capacity);
 ```
 
 **效果**（按执行顺序）：
 
 1. 成员初始化：`cap_ = capacity`、`mask_ = capacity - 1`（此时尚未校验）。
-2. 校验 `yring_valid_capacity(capacity)`；不合法则 `throw std::invalid_argument(...)`；
+2. 校验 `spate_valid_capacity(capacity)`；不合法则 `throw std::invalid_argument(...)`；
    若定义了 `SPSC_NO_EXCEPTIONS`，改为 `std::abort()`。
 3. 分配缓冲区：`::operator new(sizeof(T) * capacity, std::align_val_t{64})`。此时**不构造**任何元素，
    `buf_` 指的是未初始化存储。
@@ -513,7 +513,7 @@ explicit yring(size_type capacity);
 构造完成后队列为空：`pending() == 0`、`available() == 0`、`empty() == true`、`size_approx() == 0`、
 两个关闭标志均为 `false`。
 
-**参数**：`capacity` —— 槽位数（不是字节数）。前置条件 `yring_valid_capacity(capacity)`，
+**参数**：`capacity` —— 槽位数（不是字节数）。前置条件 `spate_valid_capacity(capacity)`，
 即 `capacity >= 2` 且为 2 的幂。
 
 **返回值**：不适用（构造函数）。
@@ -545,11 +545,11 @@ explicit yring(size_type capacity);
 #include <stdexcept>
 
 void demo_construct() {
-    spsc::yring<int> q(8);   // 2 的幂，合法
+    spsc::spate<int> q(8);   // 2 的幂，合法
 
     bool rejected = false;
     try {
-        spsc::yring<int> bad(3);   // 非 2 的幂
+        spsc::spate<int> bad(3);   // 非 2 的幂
         (void)bad;
     } catch (const std::invalid_argument&) {
         rejected = true;
@@ -558,14 +558,14 @@ void demo_construct() {
 }
 ```
 
-**另见**：[`yring_valid_capacity`](#62-yring_valid_capacity)、[`~yring()`](#72-yring)。
+**另见**：[`spate_valid_capacity`](#62-spate_valid_capacity)、[`~spate()`](#72-spate)。
 
-### 7.2 `~yring()`
+### 7.2 `~spate()`
 
 **原型**
 
 ```cpp
-~yring();
+~spate();
 ```
 
 **效果**：
@@ -614,7 +614,7 @@ struct Msg {
 
 void demo_destructor() {
     {
-        spsc::yring<Msg> q(8);
+        spsc::spate<Msg> q(8);
         (void)q.push(Msg("a"));
         (void)q.push(Msg("b"));
         q.flush();
@@ -678,7 +678,7 @@ void demo_destructor() {
 
 ```cpp
 void demo_push_lvalue() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     int v = 42;
     const bool ok = q.push(v);   // 拷贝构造进环；消费者此时看不到
     q.flush();                   // 一次 release store 之后才可见
@@ -720,7 +720,7 @@ void demo_push_lvalue() {
 #include <string>
 
 void demo_push_rvalue() {
-    spsc::yring<std::string> q(4);
+    spsc::spate<std::string> q(4);
     const bool ok = q.push(std::string("hello"));   // 移动构造进环
     q.flush();
     (void)ok;
@@ -777,7 +777,7 @@ size_type write(const T* src, size_type n) noexcept;
 #include <cstddef>
 
 void demo_write() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const int src[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     const std::size_t k = q.write(src, 8);    // 8：全部写入，仍未发布
     q.flush();
@@ -818,7 +818,7 @@ size_type fill(const T* src, size_type n) noexcept;
 #include <cstddef>
 
 void demo_fill() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const int src[3] = {7, 8, 9};
     const std::size_t k = q.fill(src, 3);       // 3：写 + 发布，一次调用
     const std::size_t k2 = q.fill(nullptr, 0);  // 0：k == 0，不 flush
@@ -877,7 +877,7 @@ void demo_fill() {
 #include <cstdint>
 
 void demo_reserve() {
-    spsc::yring<std::uint64_t> q(1024);
+    spsc::spate<std::uint64_t> q(1024);
     std::size_t n = 0;
     std::uint64_t* p = q.reserve(256, n);
     if (p != nullptr) {   // nullptr 等价于 n == 0
@@ -929,7 +929,7 @@ void commit(size_type k) noexcept
 #include <cstddef>
 
 void demo_commit() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     std::size_t n = 0;
     int* p = q.reserve(4, n);   // n == 4
     for (std::size_t i = 0; i < n; ++i) p[i] = static_cast<int>(i);
@@ -976,7 +976,7 @@ happens-before 任何 acquire 读到这个 `tail_` 值的 `prefetch()` / `drain(
 #include <cstddef>
 
 void demo_flush() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const int src[2] = {1, 2};
     if (q.write(src, 2) != 0) {   // 只有真的写了才发布
         q.flush();                // 一次 release store
@@ -1020,7 +1020,7 @@ RMW 产生 E3 边：`producer_closed()` 的 acquire load 一定能读到该位�
 #include <thread>
 
 void demo_close() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     (void)q.push(1);
     q.close();                       // 先 flush，再置位
     const bool closed = q.producer_closed();   // true
@@ -1059,7 +1059,7 @@ void demo_close() {
 #include <cstddef>
 
 void demo_pending() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     (void)q.push(1);
     (void)q.push(2);
     const std::size_t n = q.pending();   // 2：已写未发布
@@ -1114,7 +1114,7 @@ size_type prefetch() noexcept;
 #include <cstddef>
 
 void demo_prefetch() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const int src[2] = {1, 2};
     (void)q.fill(src, 2);
 
@@ -1167,7 +1167,7 @@ void demo_prefetch() {
 
 ```cpp
 void demo_pop() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const int src[2] = {1, 2};
     (void)q.fill(src, 2);
     (void)q.prefetch();     // 必须先开窗
@@ -1225,7 +1225,7 @@ size_type read(T* dst, size_type n) noexcept;
 #include <cstddef>
 
 void demo_read() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const int src[3] = {1, 2, 3};
     (void)q.fill(src, 3);
 
@@ -1280,7 +1280,7 @@ size_type drain(T* dst, size_type n) noexcept;
 #include <vector>
 
 void demo_drain() {
-    spsc::yring<std::uint64_t> q(64);
+    spsc::spate<std::uint64_t> q(64);
     const std::uint64_t src[4] = {1, 2, 3, 4};
     (void)q.fill(src, 4);
 
@@ -1339,7 +1339,7 @@ void demo_drain() {
 #include <cstddef>
 
 void demo_peek() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const int src[3] = {1, 2, 3};
     (void)q.fill(src, 3);
 
@@ -1395,7 +1395,7 @@ void advance(size_type k) noexcept
 #include <cstddef>
 
 void demo_advance() {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     const int src[4] = {1, 2, 3, 4};
     (void)q.fill(src, 4);
 
@@ -1451,7 +1451,7 @@ if (ccursor_ != released_) {
 
 ```cpp
 void demo_release() {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     const int src[4] = {1, 2, 3, 4};
     (void)q.fill(src, 4);
 
@@ -1495,7 +1495,7 @@ void close_from_consumer() noexcept;
 
 ```cpp
 void demo_close_from_consumer() {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     q.close_from_consumer();
 
     const bool closed = q.consumer_closed();    // true
@@ -1541,13 +1541,13 @@ void demo_close_from_consumer() {
 #include <cstddef>
 
 void demo_capacity() {
-    spsc::yring<int> q(4096);
+    spsc::spate<int> q(4096);
     const std::size_t cap = q.capacity();   // 4096
     (void)cap;
 }
 ```
 
-**另见**：[`yring(size_type capacity)`](#71-yringsize_type-capacity)、[`size_approx`](#106-size_approx)。
+**另见**：[`spate(size_type capacity)`](#71-spatesize_type-capacity)、[`size_approx`](#106-size_approx)。
 
 ### 10.2 `empty`
 
@@ -1576,7 +1576,7 @@ void demo_capacity() {
 
 ```cpp
 void demo_empty() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const int src[1] = {1};
     (void)q.fill(src, 1);        // 已发布 1 个
 
@@ -1617,7 +1617,7 @@ void demo_empty() {
 #include <cstddef>
 
 void demo_available() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const int src[3] = {1, 2, 3};
     (void)q.fill(src, 3);
 
@@ -1653,7 +1653,7 @@ void demo_available() {
 
 ```cpp
 void demo_producer_closed() {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     const bool before = q.producer_closed();   // false
     q.close();
     const bool after = q.producer_closed();    // true
@@ -1685,7 +1685,7 @@ void demo_producer_closed() {
 
 ```cpp
 void demo_consumer_closed() {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     const bool before = q.consumer_closed();   // false
     q.close_from_consumer();
     const bool after = q.consumer_closed();    // true
@@ -1728,7 +1728,7 @@ void demo_consumer_closed() {
 #include <cstddef>
 
 void demo_size_approx() {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const int src[3] = {1, 2, 3};
     (void)q.write(src, 3);
 
@@ -1753,8 +1753,8 @@ void demo_size_approx() {
 ## 11. 与 GenMC 验证的对应关系
 
 本节把文档里的每条语义映射到已被机器穷举验证的不变量。验证细节与原始日志见
-[`verify_genmc/yring/README.md`](../verify_genmc/yring/README.md) 与
-[`verify_genmc/yring/README_bulk.md`](../verify_genmc/yring/README_bulk.md)。
+[`verify_genmc/spate/README.md`](../verify_genmc/spate/README.md) 与
+[`verify_genmc/spate/README_bulk.md`](../verify_genmc/spate/README_bulk.md)。
 
 ### 11.1 单元素与批量协议（`README.md`，6 条不变量）
 
@@ -1772,7 +1772,7 @@ void demo_size_approx() {
 
 | 本文的语义 | 验证方式 | 反例工程 |
 | --- | --- | --- |
-| `write` / `read` 的回绕处理（`(cursor + i) & mask` 等价于两段拷贝） | `yr_bulk_driver.cpp`，6 组 CAP × ROUNDS × BATCH 共 7597 个完整执行，无断言失败、无竞争 | `YRB_BUG_NO_TRUNCATE` → `Non-atomic race` |
+| `write` / `read` 的回绕处理（`(cursor + i) & mask` 等价于两段拷贝） | `sp_bulk_driver.cpp`，6 组 CAP × ROUNDS × BATCH 共 7597 个完整执行，无断言失败、无竞争 | `YRB_BUG_NO_TRUNCATE` → `Non-atomic race` |
 | `reserve` / `peek` 返回的区间**不跨缓冲区末尾** | 同上（模型断言「返回区间不跨末尾」） | 同上——这条反例正是「截断不是可选优化，而是正确性前提」的证据 |
 | `commit` / `advance` 只推进游标，不发布也不释放 | 同上（模型里 `commit`/`advance` 不改 `tail_` / `head_`） | — |
 | `fill` ≡ `write` + `flush`、`drain` ≡ `prefetch` + `read` + `release` | 由组成操作的不变量覆盖（`README_bulk.md` 末节说明未单独做反例） | — |
@@ -1782,11 +1782,11 @@ void demo_size_approx() {
 | 本文的语义 | 覆盖方式 | 原因 |
 | --- | --- | --- |
 | `close()` / `close_from_consumer()` / `flags_` | gtest `Close.*` 用例 | 只用于退出协商，与数据可见性正交，模型里刻意不建模（`README.md` §1.2） |
-| 非平凡类型的构造 / 析构配对、`~yring` 销毁未消费元素 | gtest `Lifetime.*`（`Tracked` 计数探针） | GenMC 模型用 `int` 赋值模拟，不覆盖对象生命周期 |
+| 非平凡类型的构造 / 析构配对、`~spate` 销毁未消费元素 | gtest `Lifetime.*`（`Tracked` 计数探针） | GenMC 模型用 `int` 赋值模拟，不覆盖对象生命周期 |
 | 多次 `reserve` 覆盖 `reserved_`、`commit`/`advance` 的断言边界 | 本文档的行为探针 + 代码断言本身 | 属于单线程内部不变式，不需要并发模型 |
 | 真实吞吐与批次成本 | `bench/`（头文件注释里的实测数字） | 性能属性不在内存模型范围内 |
 
-> **编号提醒**：`test/yring_gtest_api.cpp` 文件头的 I1–I4 与 `verify_genmc/yring/README.md` 的 I1–I6
+> **编号提醒**：`test/spate_gtest_api.cpp` 文件头的 I1–I4 与 `verify_genmc/spate/README.md` 的 I1–I6
 > 不是同一套编号。对应关系：测试的 I1 = 本文 I1；I2 = I2；I3 = 本文 I4（release 后可复用）；
 > I4 = 本文 I1 的一个特例（窗口已开时的追加写入仍不可见）。本文一律采用 `verify_genmc` 的编号。
 
@@ -1831,9 +1831,9 @@ void demo_size_approx() {
 | `producer_closed` | 1 次 acquire load | O(1) | 任意线程 |
 | `consumer_closed` | 1 次 acquire load | O(1) | 任意线程 |
 | `size_approx` | 2 次 relaxed load | O(1) | 任意线程 |
-| `yring_valid_capacity` | 0 | O(1)（`constexpr`） | 任意线程，无状态 |
-| `yring(size_type)` | 0 | O(1) 次分配 | 必须在两条线程启动之前 |
-| `~yring()` | 0 | O(1)（平凡析构）或 O(k) | 必须在两条线程结束之后 |
+| `spate_valid_capacity` | 0 | O(1)（`constexpr`） | 任意线程，无状态 |
+| `spate(size_type)` | 0 | O(1) 次分配 | 必须在两条线程启动之前 |
+| `~spate()` | 0 | O(1)（平凡析构）或 O(k) | 必须在两条线程结束之后 |
 
 ---
 
@@ -1864,10 +1864,10 @@ void demo_size_approx() {
 
 ### 13.3 本文档的校验方式
 
-- 所有结论逐条由 [`include/spsc/yring.hpp`](../include/spsc/yring.hpp) 的代码推出，未做推测；
+- 所有结论逐条由 [`include/spsc/spate.hpp`](../include/spsc/spate.hpp) 的代码推出，未做推测；
 - 所有 `cpp` 示例片段都被抽取出来，以 `g++ 16.2 -std=c++20 -Wall -Wextra -Werror` 编译通过；
 - `SPSC_NO_EXCEPTIONS` 路径以 `-DSPSC_NO_EXCEPTIONS -fno-exceptions` 单独编译并运行验证（非法容量 → 进程终止）；
 - 行为断言（`empty`/`available`/`prefetch` 返回值、`peek` 的惰性开窗、`drain` 空窗口仍 `release`、
-  `reserve` 覆盖 `reserved_`、`size_approx` 忽略未 flush 与未 release、`~yring` 销毁未消费元素）
+  `reserve` 覆盖 `reserved_`、`size_approx` 忽略未 flush 与未 release、`~spate` 销毁未消费元素）
   以独立探针程序逐条验证；
 - 并发语义与[11. 与 GenMC 验证的对应关系](#11-与-genmc-验证的对应关系)所列的穷举验证一致。

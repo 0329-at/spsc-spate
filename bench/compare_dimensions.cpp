@@ -1,4 +1,4 @@
-// bench/compare_dimensions.cpp
+﻿// bench/compare_dimensions.cpp
 // 额外维度的 SPSC 交叉对比基准（与 bench/compare_bench.cpp、bench/compare_matrix.cpp 互补）。
 //
 // 覆盖的新维度：
@@ -23,7 +23,7 @@
 //     并按实测的「满载核心周期速率」归一，因此 100% 表示吃满一个逻辑核；
 //   * 输出：stdout 摘要表 + results_dimensions.csv（聚合）+ results_dimensions_raw.csv（逐轮）。
 
-#include <spsc/yring.hpp>
+#include <spsc/spate.hpp>
 
 #include <rigtorp/SPSCQueue.h>
 #include <readerwriterqueue.h>
@@ -443,10 +443,10 @@ bool check_value(const T& v, u64 i) {
 // 每个适配器提供 push / pop / push_bulk / pop_bulk，语义相同。
 // native_bulk 为 false 时 push_bulk 用逐元素循环模拟（与既有 bench 一致）。
 
-// spsc::yring 的批次大小：生产者把写入先攒进自己的私有窗口，攒够
+// spsc::spate 的批次大小：生产者把写入先攒进自己的私有窗口，攒够
 // kAdaptiveBatch 个才做一次 release store 让消费者看见；消费者同样攒够（或把
 // 本次窗口读空）才做一次 release，把消费位置还给生产者。一次发布/归还要跨核搬
-// 一整条缓存行，成本固定；逐元素发布等于把这笔固定成本按元素支付，yring 的零原子
+// 一整条缓存行，成本固定；逐元素发布等于把这笔固定成本按元素支付，spate 的零原子
 // 写路径就白做了。
 //
 // 取 64：容量 1024 时 64 个元素约占 1/16 环深，既能把发布成本摊销到每元素零点几
@@ -457,7 +457,7 @@ constexpr std::size_t kAdaptiveBatch = 64;
 template <class T>
 struct lib_spsc {
     static constexpr bool native_bulk = true;
-    spsc::yring<T> q;
+    spsc::spate<T> q;
     std::size_t pending_ = 0;     // 已写入但还没 flush 的元素数
     std::size_t unreleased_ = 0;  // 已消费但还没 release 的元素数
 

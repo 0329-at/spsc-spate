@@ -1,4 +1,4 @@
-// Multi-dimensional cross-library SPSC benchmark.
+﻿// Multi-dimensional cross-library SPSC benchmark.
 //
 // Scenarios (all CSV rows: scenario,lib,x,rep,metric,value):
 //   capacity  x = queue capacity, metric = ns/op and failed attempts
@@ -9,7 +9,7 @@
 //
 // The benchmark is deliberately self-contained: no gtest/gbench dependency,
 // output is CSV so the Python analyzer can plot it directly.
-#include <spsc/yring.hpp>
+#include <spsc/spate.hpp>
 
 #include <rigtorp/SPSCQueue.h>
 #include <readerwriterqueue.h>
@@ -179,7 +179,7 @@ bool check_value_t(const T& v, std::size_t i) {
 
 // --- adapters -------------------------------------------------------------
 
-// spsc::yring 的批次大小：生产者攒够 kAdaptiveBatch 个才 flush 一次，消费者攒够
+// spsc::spate 的批次大小：生产者攒够 kAdaptiveBatch 个才 flush 一次，消费者攒够
 // （或把本次窗口读空）才 release 一次。一次发布/归还要跨核搬一整条缓存行，成本
 // 固定；逐元素发布等于把这笔固定成本按元素支付，零原子快路径就白做了。
 // 取 64：容量 1024 时约占 1/16 环深，摊销充分又不会把可用深度吃光。
@@ -187,7 +187,7 @@ constexpr std::size_t kAdaptiveBatch = 64;
 
 template <class T>
 struct ours_adapter {
-    spsc::yring<T> q;
+    spsc::spate<T> q;
     std::size_t pending_ = 0;     // 已写入但还没 flush 的元素数
     std::size_t unreleased_ = 0;  // 已消费但还没 release 的元素数
 

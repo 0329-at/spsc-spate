@@ -1,4 +1,4 @@
-// 不变量 6：无数据竞争，且 head_/tail_ 的 release/acquire 配对正确。
+﻿// 不变量 6：无数据竞争，且 head_/tail_ 的 release/acquire 配对正确。
 //
 // 并发跑正常协议；GenMC 在 RC11 下自动检测数据竞争（默认开启，
 // 可用 --disable-race-detection 关闭）。本用例要求输出中既不出现
@@ -12,9 +12,9 @@
 // 反例见 run_all.sh 里的 -DYR_BUG_RELAXED_FLUSH / -DYR_BUG_RELAXED_REFILL。
 //
 // genmc --v2 -- -DCAP=<2|4> -DROUNDS=<2..4> -DBATCH=<1|2> sc_inv6_sync.cpp
-#include "yring_model.hpp"
+#include "spate_model.hpp"
 
-using namespace yring_model;
+using namespace spate_model;
 
 static void* producer_main(void*) {
     for (int r = 0; r < ROUNDS; ++r) {

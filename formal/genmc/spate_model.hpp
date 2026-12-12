@@ -1,6 +1,6 @@
-// yring_model.hpp -- 从 include/spsc/yring.hpp 手工提取的「三游标批量协议」模型
+﻿// spate_model.hpp -- 从 include/spsc/spate.hpp 手工提取的「三游标批量协议」模型
 //
-// 忠实复刻 yring.hpp 的游标与内存序（不含 flags_/close/构造析构细节，
+// 忠实复刻 spate.hpp 的游标与内存序（不含 flags_/close/构造析构细节，
 // 那些与本任务要验证的 6 条不变量无关）：
 //
 //   共享：head_(consumer 写 / producer 读)、tail_(producer 写 / consumer 读)
@@ -40,17 +40,17 @@
 #define BATCH 1
 #endif
 
-namespace yring_model {
+namespace spate_model {
 
 using size_type = std::size_t;
 
 constexpr size_type cap  = CAP;
 constexpr size_type mask = CAP - 1;
 
-static_assert(CAP >= 2, "spsc::yring requires capacity >= 2");
-static_assert((CAP & (CAP - 1)) == 0, "spsc::yring requires a power-of-two capacity");
+static_assert(CAP >= 2, "spsc::spate requires capacity >= 2");
+static_assert((CAP & (CAP - 1)) == 0, "spsc::spate requires a power-of-two capacity");
 
-// ---- 共享状态（对应 yring.hpp:333-335）----
+// ---- 共享状态（对应 spate.hpp:333-335）----
 inline std::atomic<size_type> head_{0};   // consumer 写 / producer 读
 inline std::atomic<size_type> tail_{0};   // producer 写 / consumer 读
 
@@ -64,7 +64,7 @@ struct producer {
     int       next_value_ = 1;
     size_type written_ = 0;
 
-    // 对应 yring.hpp:286-291
+    // 对应 spate.hpp:286-291
     bool refill() noexcept {
 #if defined(YR_BUG_RELAXED_REFILL)
         const size_type head = head_.load(std::memory_order_relaxed);
@@ -78,7 +78,7 @@ struct producer {
         return pcursor_ != plimit_;
     }
 
-    // 对应 yring.hpp:147-152，单元素 fast path
+    // 对应 spate.hpp:147-152，单元素 fast path
     bool push() noexcept {
         if (pcursor_ == plimit_ && !refill()) return false;
         assert(pcursor_ < plimit_ && "push past plimit");
@@ -89,7 +89,7 @@ struct producer {
         return true;
     }
 
-    // 对应 yring.hpp:190
+    // 对应 spate.hpp:190
     void flush() noexcept {
 #if defined(YR_BUG_NOFLUSH)
         // 反例 B：完全不发布（tail 永不前进）
@@ -100,7 +100,7 @@ struct producer {
 #endif
     }
 
-    // 对应 yring.hpp:199-201
+    // 对应 spate.hpp:199-201
     size_type pending() const noexcept {
         return pcursor_ - tail_.load(std::memory_order_relaxed);
     }
@@ -113,7 +113,7 @@ struct consumer {
     int       last_value_ = 0;
     size_type popped_ = 0;
 
-    // 对应 yring.hpp:206-209
+    // 对应 spate.hpp:206-209
     size_type prefetch() noexcept {
 #if defined(YR_BUG_RELAXED_PREFETCH)
         cwindow_ = tail_.load(std::memory_order_relaxed);   // 反例 C：丢掉 acquire
@@ -124,7 +124,7 @@ struct consumer {
         return cwindow_ - ccursor_;
     }
 
-    // 对应 yring.hpp:212-223
+    // 对应 spate.hpp:212-223
     bool pop(int& out) noexcept {
         if (ccursor_ == cwindow_) return false;
         // 不变量 2：只在本次窗口内读取
@@ -145,7 +145,7 @@ struct consumer {
         return true;
     }
 
-    // 对应 yring.hpp:254
+    // 对应 spate.hpp:254
     void release() noexcept {
         head_.store(ccursor_, std::memory_order_release);
     }
@@ -162,4 +162,4 @@ inline void init() {
     cons = consumer{};
 }
 
-} // namespace yring_model
+} // namespace spate_model

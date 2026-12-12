@@ -1,4 +1,4 @@
-// 不变量 4：消费者 release 之后，生产者必须能重新写入这些槽位。
+﻿// 不变量 4：消费者 release 之后，生产者必须能重新写入这些槽位。
 //
 // 三阶段顺序执行（无并发）以精确控制「release 在前、重写在後」的因果关系：
 //   阶段 1：生产者写满 cap 个并 flush
@@ -7,9 +7,9 @@
 // 若 release() 没有真正更新 head_，阶段 3 的 push 会恒返回 false，断言失败。
 //
 // genmc --v2 -- -DCAP=<2|4> -DROUNDS=<2..4> sc_inv4_reuse.cpp
-#include "yring_model.hpp"
+#include "spate_model.hpp"
 
-using namespace yring_model;
+using namespace spate_model;
 
 int main() {
     init();

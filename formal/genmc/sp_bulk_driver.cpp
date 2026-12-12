@@ -1,10 +1,10 @@
-// yr_bulk_driver.cpp -- 批量 + 零拷贝路径的参数化驱动
+﻿// sp_bulk_driver.cpp -- 批量 + 零拷贝路径的参数化驱动
 //
 // 生产者交替使用：write+flush / fill / reserve+commit+flush
 // 消费者交替使用：prefetch+read+release / drain / peek+advance+release
-#include "yring_bulk_model.hpp"
+#include "spate_bulk_model.hpp"
 
-using namespace yring_bulk_model;
+using namespace spate_bulk_model;
 
 static void* producer_main(void*) {
     for (int r = 0; r < ROUNDS; ++r) {

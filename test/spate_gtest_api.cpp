@@ -1,4 +1,4 @@
-// spsc::yring 的 GoogleTest API 正确性测试。
+﻿// spsc::spate 的 GoogleTest API 正确性测试。
 //
 // 组织方式：按公开 API 分组（Capacity / Visibility / Bounds / Wrap / Bulk /
 // ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），每组内分
@@ -11,7 +11,7 @@
 //   I4  未 flush 的数据在任何时刻都读不到（含已有窗口打开时的追加写入）
 #include <gtest/gtest.h>
 
-#include "spsc/yring.hpp"
+#include "spsc/spate.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -167,17 +167,17 @@ TEST(Capacity, AcceptsPowersOfTwoAndReportsThem) {
                           std::size_t{16}, std::size_t{32}, std::size_t{64},
                           std::size_t{256}, std::size_t{1024},
                           std::size_t{4096}, std::size_t{65536}}) {
-        spsc::yring<int> q(c);
+        spsc::spate<int> q(c);
         EXPECT_EQ(q.capacity(), c) << "cap=" << c;
     }
 }
 
 // 任意容量都会被向上规整到最小的 2 的幂（且不小于 2）。
 TEST(Capacity, RoundsUpSmallRequests) {
-    EXPECT_EQ(spsc::yring<int>(0).capacity(), 2u);
-    EXPECT_EQ(spsc::yring<int>(1).capacity(), 2u);
-    EXPECT_EQ(spsc::yring<int>(2).capacity(), 2u);
-    EXPECT_EQ(spsc::yring<int>(3).capacity(), 4u);
+    EXPECT_EQ(spsc::spate<int>(0).capacity(), 2u);
+    EXPECT_EQ(spsc::spate<int>(1).capacity(), 2u);
+    EXPECT_EQ(spsc::spate<int>(2).capacity(), 2u);
+    EXPECT_EQ(spsc::spate<int>(3).capacity(), 4u);
 }
 
 TEST(Capacity, RoundsUpArbitraryRequests) {
@@ -185,55 +185,55 @@ TEST(Capacity, RoundsUpArbitraryRequests) {
     for (const Case c : {Case{5, 8}, Case{6, 8}, Case{7, 8}, Case{9, 16},
                          Case{12, 16}, Case{100, 128}, Case{1000, 1024},
                          Case{4095, 4096}, Case{4096, 4096}, Case{4097, 8192}}) {
-        spsc::yring<int> q(c.req);
+        spsc::spate<int> q(c.req);
         EXPECT_EQ(q.capacity(), c.want) << "req=" << c.req;
-        EXPECT_TRUE(spsc::yring_valid_capacity(q.capacity())) << "req=" << c.req;
+        EXPECT_TRUE(spsc::spate_valid_capacity(q.capacity())) << "req=" << c.req;
     }
 }
 
 TEST(Capacity, RoundUpHelperIsConstexprAndMin2) {
-    static_assert(spsc::yring_round_up(0) == 2);
-    static_assert(spsc::yring_round_up(1) == 2);
-    static_assert(spsc::yring_round_up(2) == 2);
-    static_assert(spsc::yring_round_up(3) == 4);
-    static_assert(spsc::yring_round_up(1000) == 1024);
-    static_assert(spsc::yring_round_up(4096) == 4096);
-    static_assert(spsc::yring_round_up(4097) == 8192);
-    EXPECT_EQ(spsc::yring_round_up(5), 8u);
+    static_assert(spsc::spate_round_up(0) == 2);
+    static_assert(spsc::spate_round_up(1) == 2);
+    static_assert(spsc::spate_round_up(2) == 2);
+    static_assert(spsc::spate_round_up(3) == 4);
+    static_assert(spsc::spate_round_up(1000) == 1024);
+    static_assert(spsc::spate_round_up(4096) == 4096);
+    static_assert(spsc::spate_round_up(4097) == 8192);
+    EXPECT_EQ(spsc::spate_round_up(5), 8u);
 }
 
 TEST(Capacity, ValidCapacityPredicateBoundaries) {
-    static_assert(!spsc::yring_valid_capacity(0));
-    static_assert(!spsc::yring_valid_capacity(1));
-    static_assert(spsc::yring_valid_capacity(2));
-    static_assert(!spsc::yring_valid_capacity(3));
-    static_assert(spsc::yring_valid_capacity(4));
-    static_assert(!spsc::yring_valid_capacity(7));
-    static_assert(spsc::yring_valid_capacity(8));
-    static_assert(spsc::yring_valid_capacity(1024));
-    static_assert(spsc::yring_valid_capacity(std::size_t{1} << 20));
-    EXPECT_TRUE(spsc::yring_valid_capacity(2));
-    EXPECT_FALSE(spsc::yring_valid_capacity(3));
+    static_assert(!spsc::spate_valid_capacity(0));
+    static_assert(!spsc::spate_valid_capacity(1));
+    static_assert(spsc::spate_valid_capacity(2));
+    static_assert(!spsc::spate_valid_capacity(3));
+    static_assert(spsc::spate_valid_capacity(4));
+    static_assert(!spsc::spate_valid_capacity(7));
+    static_assert(spsc::spate_valid_capacity(8));
+    static_assert(spsc::spate_valid_capacity(1024));
+    static_assert(spsc::spate_valid_capacity(std::size_t{1} << 20));
+    EXPECT_TRUE(spsc::spate_valid_capacity(2));
+    EXPECT_FALSE(spsc::spate_valid_capacity(3));
 }
 
 TEST(Capacity, AliasesAndNonMovable) {
-    static_assert(std::is_same_v<spsc::yring<int>::value_type, int>);
-    static_assert(std::is_same_v<spsc::yring<int>::size_type, std::size_t>);
-    static_assert(!std::is_copy_constructible_v<spsc::yring<int>>);
-    static_assert(!std::is_move_constructible_v<spsc::yring<int>>);
-    static_assert(!std::is_copy_assignable_v<spsc::yring<int>>);
-    static_assert(!std::is_move_assignable_v<spsc::yring<int>>);
+    static_assert(std::is_same_v<spsc::spate<int>::value_type, int>);
+    static_assert(std::is_same_v<spsc::spate<int>::size_type, std::size_t>);
+    static_assert(!std::is_copy_constructible_v<spsc::spate<int>>);
+    static_assert(!std::is_move_constructible_v<spsc::spate<int>>);
+    static_assert(!std::is_copy_assignable_v<spsc::spate<int>>);
+    static_assert(!std::is_move_assignable_v<spsc::spate<int>>);
     SUCCEED();
 }
 
 TEST(Capacity, CacheLineSeparatedLayout) {
-    EXPECT_GE(alignof(spsc::yring<int>), std::size_t{64});
-    EXPECT_GE(alignof(spsc::yring<std::uint64_t>), std::size_t{64});
-    EXPECT_GE(alignof(spsc::yring<Tracked>), std::size_t{64});
+    EXPECT_GE(alignof(spsc::spate<int>), std::size_t{64});
+    EXPECT_GE(alignof(spsc::spate<std::uint64_t>), std::size_t{64});
+    EXPECT_GE(alignof(spsc::spate<Tracked>), std::size_t{64});
 }
 
 TEST(Capacity, InitialStateQueries) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     EXPECT_EQ(q.capacity(), 8u);
     EXPECT_EQ(q.pending(), 0u);
     EXPECT_EQ(q.available(), 0u);
@@ -248,7 +248,7 @@ TEST(Capacity, InitialStateQueries) {
 }
 
 TEST(Capacity, MinimumCapacityTwo) {
-    spsc::yring<int> q(2);
+    spsc::spate<int> q(2);
     EXPECT_TRUE(q.push(1));
     EXPECT_TRUE(q.push(2));
     EXPECT_FALSE(q.push(3));    // 2 个槽已满
@@ -267,7 +267,7 @@ TEST(Capacity, MinimumCapacityTwo) {
 }
 
 TEST(Capacity, LargeCapacityAllocates) {
-    spsc::yring<std::uint64_t> q(std::size_t{1} << 16);
+    spsc::spate<std::uint64_t> q(std::size_t{1} << 16);
     EXPECT_EQ(q.capacity(), std::size_t{1} << 16);
     EXPECT_TRUE(q.push(1));
     q.flush();
@@ -279,7 +279,7 @@ TEST(Capacity, LargeCapacityAllocates) {
 // ==========================================================================
 
 TEST(Visibility, PushConstInvisibleUntilFlush) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const int a = 11, b = 22;
     ASSERT_TRUE(q.push(a));
     ASSERT_TRUE(q.push(b));
@@ -292,7 +292,7 @@ TEST(Visibility, PushConstInvisibleUntilFlush) {
 }
 
 TEST(Visibility, PushRvalueInvisibleUntilFlush) {
-    spsc::yring<std::string> q(4);
+    spsc::spate<std::string> q(4);
     ASSERT_TRUE(q.push(std::string("hello")));
     EXPECT_EQ(q.prefetch(), 0u);        // I1（右值重载同样不发布）
     q.flush();
@@ -304,7 +304,7 @@ TEST(Visibility, PushRvalueInvisibleUntilFlush) {
 }
 
 TEST(Visibility, BulkWriteInvisibleUntilFlush) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const std::vector<int> src{1, 2, 3, 4, 5};
     ASSERT_EQ(q.write(src.data(), src.size()), 5u);
     EXPECT_EQ(q.pending(), 5u);
@@ -318,7 +318,7 @@ TEST(Visibility, BulkWriteInvisibleUntilFlush) {
 }
 
 TEST(Visibility, FillPublishesImmediately) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const std::vector<int> src{7, 8, 9};
     ASSERT_EQ(q.fill(src.data(), src.size()), 3u);
     EXPECT_EQ(q.pending(), 0u);         // fill = write + flush
@@ -326,7 +326,7 @@ TEST(Visibility, FillPublishesImmediately) {
 }
 
 TEST(Visibility, ZeroCopyCommitInvisibleUntilFlush) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     std::size_t n = 0;
     int* p = q.reserve(4, n);
     ASSERT_NE(p, nullptr);
@@ -340,7 +340,7 @@ TEST(Visibility, ZeroCopyCommitInvisibleUntilFlush) {
 }
 
 TEST(Visibility, WindowIsSnapshotAndDoesNotGrow) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     ASSERT_TRUE(q.push(1));
     ASSERT_TRUE(q.push(2));
     q.flush();
@@ -367,7 +367,7 @@ TEST(Visibility, WindowIsSnapshotAndDoesNotGrow) {
 }
 
 TEST(Visibility, WrittenButUnflushedHiddenWhileWindowOpen) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     ASSERT_TRUE(q.push(1));
     q.flush();
     ASSERT_EQ(q.prefetch(), 1u);        // 窗口 = 1
@@ -386,7 +386,7 @@ TEST(Visibility, WrittenButUnflushedHiddenWhileWindowOpen) {
 }
 
 TEST(Visibility, RepeatedFlushIsIdempotent) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     ASSERT_TRUE(q.push(1));
     q.flush();
     q.flush();
@@ -404,7 +404,7 @@ TEST(Visibility, RepeatedFlushIsIdempotent) {
 // ==========================================================================
 
 TEST(Bounds, PushUntilFullThenReject) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     for (int i = 0; i < 4; ++i) EXPECT_TRUE(q.push(i));
     EXPECT_FALSE(q.push(99));           // 满：不阻塞、直接 false
     EXPECT_FALSE(q.push(99));           // 仍满
@@ -415,14 +415,14 @@ TEST(Bounds, PushUntilFullThenReject) {
 }
 
 TEST(Bounds, FullBeforeFlushEvenIfConsumerSawNothing) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     for (int i = 0; i < 4; ++i) ASSERT_TRUE(q.push(i));
     EXPECT_FALSE(q.push(4));            // tail_ 与 head_ 都还是 0
     EXPECT_EQ(q.pending(), 4u);
 }
 
 TEST(Bounds, PopBeyondWindowReturnsFalse) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     ASSERT_TRUE(q.push(1));
     q.flush();
     ASSERT_EQ(q.prefetch(), 1u);
@@ -436,7 +436,7 @@ TEST(Bounds, PopBeyondWindowReturnsFalse) {
 }
 
 TEST(Bounds, ReleaseWithoutConsumeDoesNotFreeSlots) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     for (int i = 0; i < 4; ++i) ASSERT_TRUE(q.push(i));
     q.flush();
     ASSERT_EQ(q.prefetch(), 4u);
@@ -446,7 +446,7 @@ TEST(Bounds, ReleaseWithoutConsumeDoesNotFreeSlots) {
 
 TEST(Bounds, ReleaseAfterConsumeFreesSlots) {
     // I3：prefetch / pop 本身都不归还空间，只有 release 才行
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     for (int i = 0; i < 4; ++i) ASSERT_TRUE(q.push(i));
     q.flush();
     ASSERT_EQ(q.prefetch(), 4u);
@@ -463,14 +463,14 @@ TEST(Bounds, ReleaseAfterConsumeFreesSlots) {
 }
 
 TEST(Bounds, WriteTruncatesAtCapacity) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     std::vector<int> src(100, 7);
     EXPECT_EQ(q.write(src.data(), src.size()), 8u);
     EXPECT_EQ(q.write(src.data(), 1), 0u);      // 满
 }
 
 TEST(Bounds, WritePartialWhenNearlyFull) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     std::vector<int> src(8, 0);
     for (std::size_t i = 0; i < src.size(); ++i) src[i] = static_cast<int>(i);
     ASSERT_EQ(q.write(src.data(), 3), 3u);
@@ -482,7 +482,7 @@ TEST(Bounds, WritePartialWhenNearlyFull) {
 }
 
 TEST(Bounds, WriteZeroIsNoop) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     int v = 0;
     EXPECT_EQ(q.write(&v, 0), 0u);
     EXPECT_EQ(q.pending(), 0u);
@@ -490,7 +490,7 @@ TEST(Bounds, WriteZeroIsNoop) {
 }
 
 TEST(Bounds, ReadTruncatesToWindow) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const std::vector<int> src{1, 2, 3};
     ASSERT_EQ(q.write(src.data(), src.size()), 3u);
     q.flush();
@@ -506,7 +506,7 @@ TEST(Bounds, ReadTruncatesToWindow) {
 }
 
 TEST(Bounds, ReadZeroIsNoop) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     ASSERT_TRUE(q.push(5));
     q.flush();
     ASSERT_EQ(q.prefetch(), 1u);
@@ -517,14 +517,14 @@ TEST(Bounds, ReadZeroIsNoop) {
 }
 
 TEST(Bounds, FillTruncatesAtCapacity) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     std::vector<int> src(10, 3);
     EXPECT_EQ(q.fill(src.data(), src.size()), 4u);
     EXPECT_EQ(q.prefetch(), 4u);        // fill 已 flush
 }
 
 TEST(Bounds, FillZeroDoesNotFlush) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     EXPECT_EQ(q.write(nullptr, 0), 0u);
     EXPECT_EQ(q.pending(), 0u);
     ASSERT_TRUE(q.push(1));             // 手动写一个不 flush
@@ -534,7 +534,7 @@ TEST(Bounds, FillZeroDoesNotFlush) {
 }
 
 TEST(Bounds, DrainOnEmptyRing) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     int dst[8] = {0};
     EXPECT_EQ(q.drain(dst, 8), 0u);
     EXPECT_EQ(q.drain(dst, 0), 0u);
@@ -546,7 +546,7 @@ TEST(Bounds, DrainOnEmptyRing) {
 // ==========================================================================
 
 TEST(Wrap, SingleElementManyLaps) {
-    spsc::yring<std::uint64_t> q(8);
+    spsc::spate<std::uint64_t> q(8);
     std::uint64_t next = 0;
     for (int round = 0; round < 100000; ++round) {
         ASSERT_TRUE(q.push(next)) << "round=" << round;
@@ -561,7 +561,7 @@ TEST(Wrap, SingleElementManyLaps) {
 }
 
 TEST(Wrap, BulkWriteCrossesBufferEnd) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const std::vector<int> first{1, 2, 3, 4, 5, 6};
     ASSERT_EQ(q.fill(first.data(), first.size()), 6u);
     ASSERT_EQ(q.prefetch(), 6u);
@@ -582,7 +582,7 @@ TEST(Wrap, BulkWriteCrossesBufferEnd) {
 }
 
 TEST(Wrap, BulkReadCrossesBufferEnd) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const std::vector<int> src{0, 1, 2, 3, 4, 5, 6, 7};
     // 让消费者停在 idx 6
     ASSERT_EQ(q.fill(src.data(), 6), 6u);
@@ -599,7 +599,7 @@ TEST(Wrap, BulkReadCrossesBufferEnd) {
 }
 
 TEST(Wrap, FillDrainCrossesBufferEnd) {
-    spsc::yring<std::uint64_t> q(8);
+    spsc::spate<std::uint64_t> q(8);
     std::uint64_t value = 0;
     std::vector<std::uint64_t> dst(8, 0);
     for (int round = 0; round < 2000; ++round) {
@@ -620,7 +620,7 @@ TEST(Wrap, FillDrainCrossesBufferEnd) {
 // ==========================================================================
 
 TEST(Bulk, WriteReadRoundTripFullCapacity) {
-    spsc::yring<std::uint64_t> q(16);
+    spsc::spate<std::uint64_t> q(16);
     std::vector<std::uint64_t> src(16), dst(16, 0);
     for (std::size_t i = 0; i < src.size(); ++i) src[i] = i * 3;
     ASSERT_EQ(q.write(src.data(), src.size()), 16u);
@@ -633,7 +633,7 @@ TEST(Bulk, WriteReadRoundTripFullCapacity) {
 }
 
 TEST(Bulk, FillDrainRoundTrip) {
-    spsc::yring<int> q(32);
+    spsc::spate<int> q(32);
     const std::vector<int> src{1, 2, 3, 4, 5, 6, 7};
     std::vector<int> dst(7, 0);
     ASSERT_EQ(q.fill(src.data(), src.size()), 7u);
@@ -643,7 +643,7 @@ TEST(Bulk, FillDrainRoundTrip) {
 }
 
 TEST(Bulk, DrainPerformsReleaseImplicitly) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     const std::vector<int> src{1, 2, 3, 4};
     ASSERT_EQ(q.fill(src.data(), src.size()), 4u);
     std::vector<int> dst(4, 0);
@@ -658,7 +658,7 @@ TEST(Bulk, DrainPerformsReleaseImplicitly) {
 // release() 才回收，与等价式不符。（此不一致由 GenMC 建模 + gtest 发现，
 // 已修复实现。）
 TEST(Bulk, DrainOnEmptyStillReleasesEarlierPops) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     const std::vector<int> src{1, 2, 3, 4};
     ASSERT_EQ(q.fill(src.data(), src.size()), 4u);
     ASSERT_EQ(q.prefetch(), 4u);
@@ -671,7 +671,7 @@ TEST(Bulk, DrainOnEmptyStillReleasesEarlierPops) {
 }
 
 TEST(Bulk, DrainPicksUpDataFlushedAfterPrefetch) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     ASSERT_TRUE(q.push(1));
     q.flush();
     ASSERT_EQ(q.prefetch(), 1u);        // 旧窗口 = 1
@@ -684,7 +684,7 @@ TEST(Bulk, DrainPicksUpDataFlushedAfterPrefetch) {
 }
 
 TEST(Bulk, DrainHonoursRequestSize) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const std::vector<int> src{1, 2, 3, 4, 5, 6};
     ASSERT_EQ(q.fill(src.data(), src.size()), 6u);
     int dst[8] = {0};
@@ -696,7 +696,7 @@ TEST(Bulk, DrainHonoursRequestSize) {
 }
 
 TEST(Bulk, WriteThenReadInManyBatches) {
-    spsc::yring<int> q(64);
+    spsc::spate<int> q(64);
     int next = 0;
     int expected = 0;
     for (int round = 0; round < 5000; ++round) {
@@ -718,7 +718,7 @@ TEST(Bulk, WriteThenReadInManyBatches) {
 // ==========================================================================
 
 TEST(ZeroCopy, ReserveCommitPeekAdvanceRoundTrip) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     std::size_t n = 0;
     int* p = q.reserve(8, n);
     ASSERT_NE(p, nullptr);
@@ -739,7 +739,7 @@ TEST(ZeroCopy, ReserveCommitPeekAdvanceRoundTrip) {
 
 TEST(ZeroCopy, ReserveTruncatesAtBufferEnd) {
     // 关键用例：cap=8，把 pcursor 推到 idx=6 再 reserve(8)，只能给 2 个。
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     std::size_t n = 0;
     int* p = q.reserve(6, n);
     ASSERT_EQ(n, 6u);
@@ -781,7 +781,7 @@ TEST(ZeroCopy, ReserveTruncatesAtBufferEnd) {
 
 TEST(ZeroCopy, PeekTruncatesAtBufferEnd) {
     // 消费端同理：ccursor 落在 idx=6，窗口跨末尾时只能给连续 2 个。
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     std::size_t n = 0;
     int* p = q.reserve(8, n);
     ASSERT_EQ(n, 8u);
@@ -816,7 +816,7 @@ TEST(ZeroCopy, PeekTruncatesAtBufferEnd) {
 }
 
 TEST(ZeroCopy, ReserveOnEmptyRingGivesFullCapacity) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     std::size_t n = 0;
     int* p = q.reserve(100, n);
     ASSERT_NE(p, nullptr);
@@ -825,7 +825,7 @@ TEST(ZeroCopy, ReserveOnEmptyRingGivesFullCapacity) {
 }
 
 TEST(ZeroCopy, ReserveWhenFullReturnsNull) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     std::size_t n = 0;
     int* p = q.reserve(4, n);
     ASSERT_EQ(n, 4u);
@@ -840,7 +840,7 @@ TEST(ZeroCopy, ReserveWhenFullReturnsNull) {
 }
 
 TEST(ZeroCopy, ReserveZeroReturnsNull) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     std::size_t n = 12345;
     int* p = q.reserve(0, n);
     EXPECT_EQ(p, nullptr);
@@ -849,7 +849,7 @@ TEST(ZeroCopy, ReserveZeroReturnsNull) {
 
 TEST(ZeroCopy, ReserveLimitedByProducerWindow) {
     // 未 release 时生产者窗口不会扩张：plimit_ 决定可写连续段
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     std::size_t n = 0;
     int* p = q.reserve(8, n);
     ASSERT_EQ(n, 8u);
@@ -861,7 +861,7 @@ TEST(ZeroCopy, ReserveLimitedByProducerWindow) {
 }
 
 TEST(ZeroCopy, PeekOnEmptyReturnsNull) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     std::size_t n = 12345;
     const int* p = q.peek(n);
     EXPECT_EQ(p, nullptr);
@@ -874,7 +874,7 @@ TEST(ZeroCopy, PeekOnEmptyReturnsNull) {
 }
 
 TEST(ZeroCopy, PeekDoesNotAdvanceCursor) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const std::vector<int> src{1, 2, 3};
     ASSERT_EQ(q.fill(src.data(), src.size()), 3u);
     std::size_t a = 0, b = 0;
@@ -893,7 +893,7 @@ TEST(ZeroCopy, PeekDoesNotAdvanceCursor) {
 
 TEST(ZeroCopy, PeekDoesNotGrowAfterProducerFlush) {
     // I2 的零拷贝版本：窗口已经打开时 peek 不再读 tail_
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const std::vector<int> one{1};
     ASSERT_EQ(q.fill(one.data(), 1), 1u);
     std::size_t n = 0;
@@ -918,7 +918,7 @@ TEST(ZeroCopy, PeekDoesNotGrowAfterProducerFlush) {
 }
 
 TEST(ZeroCopy, AdvanceThenReleaseFreesSlots) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     std::size_t n = 0;
     int* p = q.reserve(4, n);
     ASSERT_EQ(n, 4u);
@@ -939,13 +939,13 @@ TEST(ZeroCopy, AdvanceThenReleaseFreesSlots) {
 }
 
 TEST(ZeroCopy, OnlyAvailableForTriviallyCopyable) {
-    static_assert(HasReserve<spsc::yring<std::uint64_t>>);
-    static_assert(HasPeek<spsc::yring<std::uint64_t>>);
-    static_assert(HasReserve<spsc::yring<int>>);
-    static_assert(!HasReserve<spsc::yring<std::string>>);
-    static_assert(!HasPeek<spsc::yring<std::string>>);
-    static_assert(!HasReserve<spsc::yring<Tracked>>);
-    static_assert(!HasPeek<spsc::yring<Tracked>>);
+    static_assert(HasReserve<spsc::spate<std::uint64_t>>);
+    static_assert(HasPeek<spsc::spate<std::uint64_t>>);
+    static_assert(HasReserve<spsc::spate<int>>);
+    static_assert(!HasReserve<spsc::spate<std::string>>);
+    static_assert(!HasPeek<spsc::spate<std::string>>);
+    static_assert(!HasReserve<spsc::spate<Tracked>>);
+    static_assert(!HasPeek<spsc::spate<Tracked>>);
     SUCCEED();
 }
 
@@ -956,7 +956,7 @@ TEST(ZeroCopy, OnlyAvailableForTriviallyCopyable) {
 TEST(Lifetime, DestroysUnconsumedElements) {
     Tracked::reset();
     {
-        spsc::yring<Tracked> q(8);
+        spsc::spate<Tracked> q(8);
         for (int i = 0; i < 5; ++i) {
             ASSERT_TRUE(q.push(Tracked("v" + std::to_string(i))));
         }
@@ -972,7 +972,7 @@ TEST(Lifetime, DestroysUnconsumedElements) {
 TEST(Lifetime, DestroysRemainingAfterPartialConsume) {
     Tracked::reset();
     {
-        spsc::yring<Tracked> q(8);
+        spsc::spate<Tracked> q(8);
         for (int i = 0; i < 5; ++i) {
             ASSERT_TRUE(q.push(Tracked("x")));
         }
@@ -997,7 +997,7 @@ TEST(Lifetime, DestroysRemainingAfterPartialConsume) {
 TEST(Lifetime, DestructorHandlesWrappedRing) {
     Tracked::reset();
     {
-        spsc::yring<Tracked> q(4);
+        spsc::spate<Tracked> q(4);
         Tracked out;
         for (int round = 0; round < 3; ++round) {
             for (int i = 0; i < 4; ++i) ASSERT_TRUE(q.push(Tracked("r")));
@@ -1018,7 +1018,7 @@ TEST(Lifetime, DestructorHandlesWrappedRing) {
 TEST(Lifetime, MovePayloadSurvivesRing) {
     Tracked::reset();
     {
-        spsc::yring<Tracked> q(4);
+        spsc::spate<Tracked> q(4);
         ASSERT_TRUE(q.push(Tracked("payload")));
         q.flush();
         ASSERT_EQ(q.prefetch(), 1u);
@@ -1036,7 +1036,7 @@ TEST(Lifetime, MovePayloadSurvivesRing) {
 TEST(Lifetime, BulkWriteReadNonTrivialType) {
     Tracked::reset();
     {
-        spsc::yring<Tracked> q(4);
+        spsc::spate<Tracked> q(4);
         std::vector<Tracked> src;
         src.reserve(4);
         for (int i = 0; i < 4; ++i) src.emplace_back("s" + std::to_string(i));
@@ -1059,7 +1059,7 @@ TEST(Lifetime, BulkWriteReadNonTrivialType) {
 TEST(Lifetime, ManyPushPopCyclesBalance) {
     Tracked::reset();
     {
-        spsc::yring<Tracked> q(8);
+        spsc::spate<Tracked> q(8);
         Tracked out;
         for (int round = 0; round < 20000; ++round) {
             ASSERT_TRUE(q.push(Tracked("c" + std::to_string(round % 7)))) << "round=" << round;
@@ -1077,7 +1077,7 @@ TEST(Lifetime, ManyPushPopCyclesBalance) {
 
 TEST(Lifetime, StaticCountersStartClean) {
     Tracked::reset();
-    spsc::yring<Tracked> q(2);
+    spsc::spate<Tracked> q(2);
     EXPECT_EQ(Tracked::live, 0);
     EXPECT_EQ(Tracked::constructed, 0);
     EXPECT_EQ(Tracked::destroyed, 0);
@@ -1088,7 +1088,7 @@ TEST(Lifetime, StaticCountersStartClean) {
 // ==========================================================================
 
 TEST(Close, ProducerCloseImpliesFlush) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     ASSERT_TRUE(q.push(1));
     ASSERT_EQ(q.prefetch(), 0u);
     q.close();
@@ -1101,7 +1101,7 @@ TEST(Close, ProducerCloseImpliesFlush) {
 }
 
 TEST(Close, ProducerClosedFlagStickyAndIdempotent) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     EXPECT_FALSE(q.producer_closed());
     q.close();
     EXPECT_TRUE(q.producer_closed());
@@ -1111,7 +1111,7 @@ TEST(Close, ProducerClosedFlagStickyAndIdempotent) {
 }
 
 TEST(Close, ConsumerClosedFlag) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     EXPECT_FALSE(q.consumer_closed());
     q.close_from_consumer();
     EXPECT_TRUE(q.consumer_closed());
@@ -1120,7 +1120,7 @@ TEST(Close, ConsumerClosedFlag) {
 }
 
 TEST(Close, FlagsAreIndependent) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     q.close_from_consumer();
     EXPECT_FALSE(q.producer_closed());
     q.close();
@@ -1129,7 +1129,7 @@ TEST(Close, FlagsAreIndependent) {
 }
 
 TEST(Close, CloseOnEmptyRing) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     q.close();
     EXPECT_TRUE(q.producer_closed());
     EXPECT_EQ(q.pending(), 0u);
@@ -1139,7 +1139,7 @@ TEST(Close, CloseOnEmptyRing) {
 }
 
 TEST(Close, ConsumerCloseDoesNotAffectProducerPath) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     q.close_from_consumer();
     EXPECT_TRUE(q.push(1));             // 只置标志，不动数据通路
     q.flush();
@@ -1152,7 +1152,7 @@ TEST(Close, ConsumerCloseDoesNotAffectProducerPath) {
 }
 
 TEST(Close, DataAfterProducerCloseStillDrainable) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     const std::vector<int> src{1, 2, 3, 4, 5};
     ASSERT_EQ(q.fill(src.data(), src.size()), 5u);
     q.close();
@@ -1168,7 +1168,7 @@ TEST(Close, DataAfterProducerCloseStillDrainable) {
 // ==========================================================================
 
 TEST(Observer, SizeApproxIgnoresUnflushedData) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     for (int i = 0; i < 3; ++i) ASSERT_TRUE(q.push(i));
     EXPECT_EQ(q.size_approx(), 0u);     // tail_ 还没更新
     EXPECT_EQ(q.pending(), 3u);
@@ -1178,7 +1178,7 @@ TEST(Observer, SizeApproxIgnoresUnflushedData) {
 }
 
 TEST(Observer, SizeApproxIgnoresUnreleasedConsumption) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     for (int i = 0; i < 4; ++i) ASSERT_TRUE(q.push(i));
     q.flush();
     ASSERT_EQ(q.prefetch(), 4u);
@@ -1190,7 +1190,7 @@ TEST(Observer, SizeApproxIgnoresUnreleasedConsumption) {
 }
 
 TEST(Observer, SizeApproxNeverExceedsCapacity) {
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     for (int i = 0; i < 4; ++i) ASSERT_TRUE(q.push(i));
     q.flush();
     EXPECT_EQ(q.size_approx(), 4u);
@@ -1200,7 +1200,7 @@ TEST(Observer, SizeApproxNeverExceedsCapacity) {
 }
 
 TEST(Observer, AvailableAndEmptyTrackWindow) {
-    spsc::yring<int> q(8);
+    spsc::spate<int> q(8);
     ASSERT_TRUE(q.push(1));
     q.flush();
     EXPECT_EQ(q.available(), 0u);       // 未 prefetch，窗口还是 0
@@ -1222,7 +1222,7 @@ TEST(Observer, AvailableAndEmptyTrackWindow) {
 namespace {
 
 void run_randomized(unsigned seed, std::size_t cap, int iters) {
-    spsc::yring<int> q(cap);
+    spsc::spate<int> q(cap);
     RingModel m(cap);
     std::mt19937 rng(seed);
     std::vector<int> src(cap * 2 + 4, 0);
@@ -1435,7 +1435,7 @@ namespace {
 // 生产者 fill / 消费者 read+release
 template <std::size_t B>
 void run_threaded_fill_read(std::size_t cap, std::uint64_t total) {
-    spsc::yring<std::uint64_t> q(cap);
+    spsc::spate<std::uint64_t> q(cap);
     std::atomic<std::uint64_t> mismatches{0};
     std::atomic<std::uint64_t> consumed{0};
     std::atomic<bool> stalled{false};
@@ -1487,7 +1487,7 @@ void run_threaded_fill_read(std::size_t cap, std::uint64_t total) {
 // 生产者 reserve/commit+flush、消费者 peek/advance+release（零拷贝）
 template <std::size_t B>
 void run_threaded_reserve_peek(std::size_t cap, std::uint64_t total) {
-    spsc::yring<std::uint64_t> q(cap);
+    spsc::spate<std::uint64_t> q(cap);
     std::atomic<std::uint64_t> mismatches{0};
     std::atomic<std::uint64_t> consumed{0};
     std::atomic<bool> stalled{false};
@@ -1572,7 +1572,7 @@ TEST(Threaded, ReservePeekBatch1024) {
 TEST(Threaded, SlotsNotReusableUntilReleaseCrossThread) {
     // I3 的跨线程版本：release 之前生产者一定被挡住，release 之后一定写得进去。
     // 时序靠两段握手固定：消费者在 producer_ready 之前不会碰队列。
-    spsc::yring<int> q(4);
+    spsc::spate<int> q(4);
     std::atomic<bool> producer_ready{false};
     std::atomic<bool> consumer_done{false};
     std::atomic<bool> blocked_before_release{false};
@@ -1612,7 +1612,7 @@ TEST(Threaded, SlotsNotReusableUntilReleaseCrossThread) {
 
 TEST(Threaded, DrainSideConsumer) {
     // 消费者一直用 drain（自带 prefetch + release），生产者 fill。
-    spsc::yring<std::uint64_t> q(4096);
+    spsc::spate<std::uint64_t> q(4096);
     constexpr std::uint64_t kTotal = 2000000;
     std::atomic<std::uint64_t> mismatches{0};
     std::atomic<std::uint64_t> consumed{0};

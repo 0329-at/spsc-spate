@@ -1,12 +1,12 @@
-// yr_spin.cpp -- 三游标批量协议的自旋驱动（强制探索更多 push/flush 与 prefetch/pop 交错）
+﻿// sp_spin.cpp -- 三游标批量协议的自旋驱动（强制探索更多 push/flush 与 prefetch/pop 交错）
 //
 // 生产者自旋到全部 BATCH*ROUNDS 个 push 成功再 flush 每一轮；
 // 消费者自旋到全部元素被 pop 完。自旋次数有硬上限，避免 GenMC 不终止。
 //
-// 命令行：genmc --v2 -- -DCAP=<2|4> -DROUNDS=<2..4> -DBATCH=<1|2> yr_spin.cpp
-#include "yring_model.hpp"
+// 命令行：genmc --v2 -- -DCAP=<2|4> -DROUNDS=<2..4> -DBATCH=<1|2> sp_spin.cpp
+#include "spate_model.hpp"
 
-using namespace yring_model;
+using namespace spate_model;
 
 #ifndef SPIN_MAX
 #define SPIN_MAX (8 * CAP * ROUNDS)

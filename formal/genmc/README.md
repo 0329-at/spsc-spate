@@ -1,6 +1,6 @@
-# GenMC 对 `spsc::yring` 三游标批量协议的形式化验证
+﻿# GenMC 对 `spsc::spate` 三游标批量协议的形式化验证
 
-对象：`E:\fast_ring_buffer\include\spsc\yring.hpp` 的 push / flush / prefetch / pop / release
+对象：`E:\fast_ring_buffer\include\spsc\spate.hpp` 的 push / flush / prefetch / pop / release
 （ZeroMQ ypipe 风格的批量化发布协议）。
 
 **结论：在本报告给出的全部小模型上，三游标协议对 6 条不变量均被 GenMC 穷举通过
@@ -21,18 +21,18 @@
 ```text
 push()      : if (pcursor_ == plimit_ && !refill()) return false;
               buf_[pcursor_ & mask] = v; ++pcursor_;        // 0 个原子操作
-refill()    : head = head_.load(acquire);                      // yring.hpp:287
+refill()    : head = head_.load(acquire);                      // spate.hpp:287
               if (pcursor_ - head >= cap) return false;        // 环满
               plimit_ = head + cap;
-flush()     : tail_.store(pcursor_, release);                  // yring.hpp:190
-prefetch()  : cwindow_ = tail_.load(acquire);                  // yring.hpp:207
+flush()     : tail_.store(pcursor_, release);                  // spate.hpp:190
+prefetch()  : cwindow_ = tail_.load(acquire);                  // spate.hpp:207
 pop()       : if (ccursor_ == cwindow_) return false;
               out = buf_[ccursor_ & mask]; ++ccursor_;         // 0 个原子操作
-release()   : head_.store(ccursor_, release);                  // yring.hpp:254
+release()   : head_.store(ccursor_, release);                  // spate.hpp:254
 ```
 
-模型文件 [`yring_model.hpp`](./yring_model.hpp) 逐条复刻上述语义与内存序，
-注释里标注了对应的 `yring.hpp` 行号。
+模型文件 [`spate_model.hpp`](./spate_model.hpp) 逐条复刻上述语义与内存序，
+注释里标注了对应的 `spate.hpp` 行号。
 
 ### 1.2 刻意未建模的部分（与 6 条不变量正交）
 
@@ -41,11 +41,11 @@ release()   : head_.store(ccursor_, release);                  // yring.hpp:254
   `drain() == prefetch + read + release`，不引入新的游标语义。
 - `T` 的构造/析构细节：模型用 `int` 赋值模拟 `construct_at` / `move` / `destroy_at`。
   pop 的 `destroy_at` 不把槽复位成哨兵，与真实实现一致（真实代码也不会复位）。
-- `alignas(SPSC_YRING_SEPARATION)` 填充：只影响性能，不影响内存模型语义。
+- `alignas(SPSC_SPATE_SEPARATION)` 填充：只影响性能，不影响内存模型语义。
 
 ### 1.3 模型中的规格断言（不变量 1/2/3/5 的载体）
 
-全部写在 [`yring_model.hpp`](./yring_model.hpp) 的 `pop()` 与 `main()` 里：
+全部写在 [`spate_model.hpp`](./spate_model.hpp) 的 `pop()` 与 `main()` 里：
 
 ```cpp
 // pop() 内
@@ -61,7 +61,7 @@ assert(v == last_value_ + 1 && "FIFO order violated / element lost / slot overwr
 
 ```
 GenMC v0.20.0 (commit #fab5bba), LLVM 20.1.8
-容器 genmc，工作目录 /root/work/yring
+容器 genmc，工作目录 /root/work/spate
 ```
 
 GenMC v0.20 的正确调用形式（**不支持 `-DV=N`**）：
@@ -75,32 +75,32 @@ RC11 是默认模型，`--bound` 在该模型下不适用，因此小模型直�
 
 ## 3. 用例矩阵与结果
 
-所有命令均在 `/root/work/yring` 下执行，源码均在该目录。
+所有命令均在 `/root/work/spate` 下执行，源码均在该目录。
 完整原始输出：[`logs/all.log`](./logs/all.log)（1310 行）。
 
 ### 3.1 主驱动：CAP × ROUNDS × BATCH（有界非自旋）
 
 | 用例 | 命令行 | 完整执行数 | 结果 |
 | --- | --- | --- | --- |
-| A01 | `-DCAP=2 -DROUNDS=2 -DBATCH=1 yr_driver.cpp` | 10 | No errors |
-| A02 | `-DCAP=2 -DROUNDS=3 -DBATCH=1 yr_driver.cpp` | 77 | No errors |
-| A03 | `-DCAP=2 -DROUNDS=4 -DBATCH=1 yr_driver.cpp` | 310 | No errors |
-| A04 | `-DCAP=4 -DROUNDS=2 -DBATCH=1 yr_driver.cpp` | 10 | No errors |
-| A05 | `-DCAP=4 -DROUNDS=3 -DBATCH=1 yr_driver.cpp` | 35 | No errors |
-| A06 | `-DCAP=4 -DROUNDS=4 -DBATCH=1 yr_driver.cpp` | 126 | No errors |
-| A07 | `-DCAP=2 -DROUNDS=2 -DBATCH=2 yr_driver.cpp` | 15 | No errors |
-| A08 | `-DCAP=2 -DROUNDS=3 -DBATCH=2 yr_driver.cpp` | 48 | No errors |
-| A09 | `-DCAP=4 -DROUNDS=2 -DBATCH=2 yr_driver.cpp` | 10 | No errors |
-| A10 | `-DCAP=4 -DROUNDS=3 -DBATCH=2 yr_driver.cpp` | 77 | No errors |
-| A11 | `-DCAP=4 -DROUNDS=4 -DBATCH=2 yr_driver.cpp` | 310 | No errors |
-| A12 | `-DCAP=2 -DROUNDS=4 -DBATCH=2 yr_driver.cpp` | 136 | No errors |
+| A01 | `-DCAP=2 -DROUNDS=2 -DBATCH=1 sp_driver.cpp` | 10 | No errors |
+| A02 | `-DCAP=2 -DROUNDS=3 -DBATCH=1 sp_driver.cpp` | 77 | No errors |
+| A03 | `-DCAP=2 -DROUNDS=4 -DBATCH=1 sp_driver.cpp` | 310 | No errors |
+| A04 | `-DCAP=4 -DROUNDS=2 -DBATCH=1 sp_driver.cpp` | 10 | No errors |
+| A05 | `-DCAP=4 -DROUNDS=3 -DBATCH=1 sp_driver.cpp` | 35 | No errors |
+| A06 | `-DCAP=4 -DROUNDS=4 -DBATCH=1 sp_driver.cpp` | 126 | No errors |
+| A07 | `-DCAP=2 -DROUNDS=2 -DBATCH=2 sp_driver.cpp` | 15 | No errors |
+| A08 | `-DCAP=2 -DROUNDS=3 -DBATCH=2 sp_driver.cpp` | 48 | No errors |
+| A09 | `-DCAP=4 -DROUNDS=2 -DBATCH=2 sp_driver.cpp` | 10 | No errors |
+| A10 | `-DCAP=4 -DROUNDS=3 -DBATCH=2 sp_driver.cpp` | 77 | No errors |
+| A11 | `-DCAP=4 -DROUNDS=4 -DBATCH=2 sp_driver.cpp` | 310 | No errors |
+| A12 | `-DCAP=2 -DROUNDS=4 -DBATCH=2 sp_driver.cpp` | 136 | No errors |
 
 ### 3.2 自旋加强驱动（强制全部 push/pop 成功，探索更多交错）
 
 | 用例 | 命令行 | 完整执行数 | 结果 | 耗时 |
 | --- | --- | --- | --- | --- |
-| S01 | `-DCAP=2 -DROUNDS=2 -DBATCH=1 yr_spin.cpp` | 7140 | No errors | 5.6s |
-| S02 | `-DCAP=4 -DROUNDS=2 -DBATCH=1 yr_spin.cpp` | 50116 | No errors | 56.5s |
+| S01 | `-DCAP=2 -DROUNDS=2 -DBATCH=1 sp_spin.cpp` | 7140 | No errors | 5.6s |
+| S02 | `-DCAP=4 -DROUNDS=2 -DBATCH=1 sp_spin.cpp` | 50116 | No errors | 56.5s |
 
 ### 3.3 六条不变量的专用场景
 
@@ -121,16 +121,16 @@ RC11 是默认模型，`--bound` 在该模型下不适用，因此小模型直�
 
 ### 3.4 反例工程（必须被检出）
 
-四个宏开关在 [`yring_model.hpp`](./yring_model.hpp) 里只改内存序，不改算法：
+四个宏开关在 [`spate_model.hpp`](./spate_model.hpp) 里只改内存序，不改算法：
 
 | 用例 | 破坏点 | 命令行 | 检出 | 执行数 |
 | --- | --- | --- | --- | --- |
-| B1 | `flush()` 改 `relaxed` | `-DYR_BUG_RELAXED_FLUSH -DCAP=2 -DROUNDS=2 -DBATCH=1 yr_driver.cpp` | **Non-atomic race** | 1 |
+| B1 | `flush()` 改 `relaxed` | `-DYR_BUG_RELAXED_FLUSH -DCAP=2 -DROUNDS=2 -DBATCH=1 sp_driver.cpp` | **Non-atomic race** | 1 |
 | B2 | `flush()` 整个删掉 | `-DYR_BUG_NOFLUSH -DCAP=2 -DROUNDS=2 -DBATCH=1 sc_inv5_noloss.cpp` | **Assertion violation** | — |
-| B3 | `prefetch()` 改 `relaxed` | `-DYR_BUG_RELAXED_PREFETCH -DCAP=2 -DROUNDS=2 -DBATCH=1 yr_driver.cpp` | **Non-atomic race** | 1 |
-| B4 | `refill()` 改 `relaxed` | `-DYR_BUG_RELAXED_REFILL -DCAP=2 -DROUNDS=4 -DBATCH=1 yr_driver.cpp` | **Non-atomic race** | 23 |
-| B5 | `refill()` 改 `relaxed` | `-DYR_BUG_RELAXED_REFILL -DCAP=4 -DROUNDS=4 -DBATCH=2 yr_driver.cpp` | **Non-atomic race** | 23 |
-| B6 | `flush()` 改 `relaxed` | `-DYR_BUG_RELAXED_FLUSH -DCAP=2 -DROUNDS=4 -DBATCH=1 yr_driver.cpp` | **Non-atomic race** | 1 |
+| B3 | `prefetch()` 改 `relaxed` | `-DYR_BUG_RELAXED_PREFETCH -DCAP=2 -DROUNDS=2 -DBATCH=1 sp_driver.cpp` | **Non-atomic race** | 1 |
+| B4 | `refill()` 改 `relaxed` | `-DYR_BUG_RELAXED_REFILL -DCAP=2 -DROUNDS=4 -DBATCH=1 sp_driver.cpp` | **Non-atomic race** | 23 |
+| B5 | `refill()` 改 `relaxed` | `-DYR_BUG_RELAXED_REFILL -DCAP=4 -DROUNDS=4 -DBATCH=2 sp_driver.cpp` | **Non-atomic race** | 23 |
+| B6 | `flush()` 改 `relaxed` | `-DYR_BUG_RELAXED_FLUSH -DCAP=2 -DROUNDS=4 -DBATCH=1 sp_driver.cpp` | **Non-atomic race** | 1 |
 
 ## 4. 反例的原始错误摘要
 
@@ -139,8 +139,8 @@ RC11 是默认模型，`--bound` 在该模型下不适用，因此小模型直�
 ```
 Error: Non-atomic race!
 Event (2, 26) conflicts with event (1, 13) in graph:
-    (1, 13): Wna (_ZN11yring_model4buf_E[0], 1) yring_model.hpp:85    <- 生产者写槽 0
-    (2, 26): Rna (_ZN11yring_model4buf_E[0], 1) [(1, 13)] yring_model.hpp:132  <- 消费者读槽 0
+    (1, 13): Wna (_ZN11spate_model4buf_E[0], 1) spate_model.hpp:85    <- 生产者写槽 0
+    (2, 26): Rna (_ZN11spate_model4buf_E[0], 1) [(1, 13)] spate_model.hpp:132  <- 消费者读槽 0
 ```
 
 两者之间没有 happens-before 边：`flush()` 的 relaxed store 不再与 `prefetch()` 的 acquire load
@@ -151,9 +151,9 @@ Event (2, 26) conflicts with event (1, 13) in graph:
 ```
 Error: Non-atomic race!
 Event (1, 49) conflicts with event (2, 50) in graph:
-    (1, 13): Wna (buf_E[0], 1) yring_model.hpp:85   <- 第 1 轮写
-    (1, 49): Wna (buf_E[0], 3) yring_model.hpp:85   <- 第 2 轮重用槽 0（无 HB）
-    (2, 50): Rna (buf_E[0], 1) yring_model.hpp:132  <- 消费者仍在读第 1 轮的数据
+    (1, 13): Wna (buf_E[0], 1) spate_model.hpp:85   <- 第 1 轮写
+    (1, 49): Wna (buf_E[0], 3) spate_model.hpp:85   <- 第 2 轮重用槽 0（无 HB）
+    (2, 50): Rna (buf_E[0], 1) spate_model.hpp:132  <- 消费者仍在读第 1 轮的数据
 ```
 
 这是**跨轮槽位重用**的竞争：消费者还没 release（`head_` 未前进），生产者的 `refill()`
@@ -250,7 +250,7 @@ GenMC 默认验证有限执行上的安全性，不假设调度公平性：消�
 | `CAP=2 ROUNDS=3 DBATCH=1`（自旋） | 2.64e9 | **未完成**（120s 超时） |
 | `CAP=4 ROUNDS=3 DBATCH=2`（自旋 sync） | 9.4e17 | **未完成**（估计 1.26e8 秒） |
 
-替代方式：`yr_driver.cpp`（有界非自旋）在 `CAP=4 ROUNDS=4 DBATCH=2` 仍只需 310 个执行即可穷举，
+替代方式：`sp_driver.cpp`（有界非自旋）在 `CAP=4 ROUNDS=4 DBATCH=2` 仍只需 310 个执行即可穷举，
 因为它在环满时立即停止、不去探索无界的自旋树。因此「大参数」用有界驱动覆盖，
 「深交错」用自旋驱动的小参数覆盖，两者互补。
 
@@ -266,22 +266,22 @@ GenMC 默认验证有限执行上的安全性，不假设调度公平性：消�
 
 ```powershell
 # 1. 拷贝全部模型/驱动/场景到容器
-docker cp "E:\fast_ring_buffer\verify_genmc\yring\." genmc:/root/work/yring/
+docker cp "E:\fast_ring_buffer\verify_genmc\spate\." genmc:/root/work/spate/
 # 2. 跑完整验证集（约 70 秒，主要耗时在 S02 自旋）
-docker exec genmc sh -c "sh /root/work/yring/run_all.sh"
+docker exec genmc sh -c "sh /root/work/spate/run_all.sh"
 # 3. 汇总每个用例的结果
-docker exec genmc sh -c "cd /root/work/yring && awk -f parse.awk logs/all.log"
+docker exec genmc sh -c "cd /root/work/spate && awk -f parse.awk logs/all.log"
 # 4. 取回完整原始输出
-docker cp genmc:/root/work/yring/logs/all.log "E:\fast_ring_buffer\verify_genmc\yring\logs\all.log"
+docker cp genmc:/root/work/spate/logs/all.log "E:\fast_ring_buffer\verify_genmc\spate\logs\all.log"
 ```
 
 ## 8. 文件清单
 
 | 文件 | 作用 |
 | --- | --- |
-| `yring_model.hpp` | 三游标协议模型 + 4 个反例宏开关 + 全部规格断言 |
-| `yr_driver.cpp` | 有界非自旋主驱动（CAP/ROUNDS/BATCH 参数化） |
-| `yr_spin.cpp` | 自旋加强驱动（有限自旋上限） |
+| `spate_model.hpp` | 三游标协议模型 + 4 个反例宏开关 + 全部规格断言 |
+| `sp_driver.cpp` | 有界非自旋主驱动（CAP/ROUNDS/BATCH 参数化） |
+| `sp_spin.cpp` | 自旋加强驱动（有限自旋上限） |
 | `sc_inv1_noflush.cpp` | 不变量 1：未 flush 不可见 |
 | `sc_inv2_snapshot.cpp` | 不变量 2：窗口快照 |
 | `sc_inv3_nooverwrite.cpp` | 不变量 3：无覆盖 |

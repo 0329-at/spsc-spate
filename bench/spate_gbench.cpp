@@ -1,6 +1,6 @@
-// bench/yring_gbench.cpp
+﻿// bench/spate_gbench.cpp
 //
-// spsc::yring 的多角度 Google Benchmark 交叉对比。对手：
+// spsc::spate 的多角度 Google Benchmark 交叉对比。对手：
 //   * rigtorp/SPSCQueue           （逐元素即时发布，无 bulk API）
 //   * moodycamel/ReaderWriterQueue（逐元素即时发布，无 bulk API）
 //   * LFQueue SPSCQueue            （逐元素即时发布，无 bulk API）
@@ -24,8 +24,8 @@
 // * rigtorp / moodycamel / LFQueue(SPSCQueue) 没有 bulk API：push_bulk/pop_bulk 用
 //   逐元素循环**模拟**批量（名称后缀 -emu 标注）。LFQueue 的 SPSCQueueBatch 用它的
 //   真批量接口，publish_batch 取 min(batch, capacity)，即「每个批量发布一次」，与
-//   yring 的「每批 flush 一次」同频，避免把发布策略差异误读成批量能力差异。
-// * yring 适配层严格走 flush/prefetch/release：
+//   spate 的「每批 flush 一次」同频，避免把发布策略差异误读成批量能力差异。
+// * spate 适配层严格走 flush/prefetch/release：
 //       push_bulk -> write + flush         pop_bulk -> prefetch + read + release
 //   单元素 push1 -> push + flush           pop1 -> prefetch + pop + release
 //   零拷贝    -> reserve/commit/flush      peek/advance/release
@@ -37,14 +37,14 @@
 //   两个元素累加（防止整段搬运被优化掉）。这样拷贝路径与零拷贝路径的差额只剩
 //   memcpy 本身，正是要测的量；如果让消费端读遍每个元素，两条路径都要加同样的
 //   循环，净差额不变但绝对值都会被抬高。
-// * yring 在 batch=1 时是「逐元素发布」（每次 push 都要一次 release store，每次
+// * spate 在 batch=1 时是「逐元素发布」（每次 push 都要一次 release store，每次
 //   pop 都要一次 acquire load），这是它设计上明确不推荐的用法；本套件如实呈现，
 //   因为这是「批量收益」这条曲线的左端点。
 // * 亲和性：主线程、生产线程、消费线程绑到三个不同物理核（超线程对只取一个逻辑 CPU）。
 // * 正确性：每个 BENCHMARK 先跑一次 4096 元素的校验窗口（逐批校验首元素），
 //   结果放进 verify_errors 计数器；校验逻辑在热路径上只是一个可预测的分支。
 
-#include <spsc/yring.hpp>
+#include <spsc/spate.hpp>
 
 #include <rigtorp/SPSCQueue.h>
 #include <readerwriterqueue.h>
@@ -200,7 +200,7 @@ void init_env_once() {
 #endif
         pin_thread(g_main_core);
         std::fprintf(stderr,
-                     "[yring_gbench] logical_cpus=%u main_core=%d prod_core=%d cons_core=%d\n",
+                     "[spate_gbench] logical_cpus=%u main_core=%d prod_core=%d cons_core=%d\n",
                      std::thread::hardware_concurrency(), g_main_core, g_prod_core,
                      g_cons_core);
         std::fflush(stderr);
@@ -258,14 +258,14 @@ u64 field0(const T& v) noexcept {
 // push1/pop1 是单元素版本（延迟维度用）。
 // native_bulk = false 表示该库没有批量 API，bulk 是逐元素循环模拟出来的。
 
-// yring：每批一次 flush（发布）/ 一次 prefetch+release（归还）。
+// spate：每批一次 flush（发布）/ 一次 prefetch+release（归还）。
 template <class T>
-struct ad_yring {
+struct ad_spate {
     static constexpr bool native_bulk = true;
     static constexpr bool true_batch = true;
-    spsc::yring<T> q;
+    spsc::spate<T> q;
 
-    ad_yring(std::size_t cap, std::size_t /*batch*/) : q(cap) {}
+    ad_spate(std::size_t cap, std::size_t /*batch*/) : q(cap) {}
 
     bool push1(const T& v) {
         // 单元素往返必须立即发布，否则对端永远看不到；失败时不要发空 flush——
@@ -370,7 +370,7 @@ struct ad_lfqueue {
 };
 
 // LFQueue 的真批量队列。publish_batch 取 min(batch, cap)：
-//  * 取 batch  -> 每个批量发布一次，与 yring 的每批 flush 同频（公平对照）；
+//  * 取 batch  -> 每个批量发布一次，与 spate 的每批 flush 同频（公平对照）；
 //  * 必须 <= cap，否则生产者攒不满发布阈值，消费者永远看不到数据（死锁）。
 template <class T>
 struct ad_lfqueue_batch {
@@ -537,13 +537,13 @@ struct ThroughputCons {
     }
 };
 
-// yring 零拷贝生产端：reserve / 原地填充 / commit / flush。
+// spate 零拷贝生产端：reserve / 原地填充 / commit / flush。
 template <class T>
 struct ZcProd {
-    spsc::yring<T>& q;
+    spsc::spate<T>& q;
     u64 fails = 0;
 
-    explicit ZcProd(spsc::yring<T>& qq) : q(qq) {}
+    explicit ZcProd(spsc::spate<T>& qq) : q(qq) {}
 
     void run(const Win& w) {
         std::size_t sent = 0;
@@ -564,15 +564,15 @@ struct ZcProd {
     }
 };
 
-// yring 零拷贝消费端：peek / 原地消费 / advance / release。
+// spate 零拷贝消费端：peek / 原地消费 / advance / release。
 template <class T>
 struct ZcCons {
-    spsc::yring<T>& q;
+    spsc::spate<T>& q;
     u64 fails = 0;
     u64 bad = 0;
     u64 sink = 0;
 
-    explicit ZcCons(spsc::yring<T>& qq) : q(qq) {}
+    explicit ZcCons(spsc::spate<T>& qq) : q(qq) {}
 
     void run(const Win& w) {
         std::size_t recv = 0;
@@ -715,12 +715,12 @@ static void bm_capacity(benchmark::State& st) {
                                                                      nullptr);
 }
 
-// 4a) 零拷贝（yring 独有的 reserve/commit/peek/advance 路径）
+// 4a) 零拷贝（spate 独有的 reserve/commit/peek/advance 路径）
 template <class T>
-static void bm_zc_yring(benchmark::State& st) {
+static void bm_zc_spate(benchmark::State& st) {
     init_env_once();
     const std::size_t batch = static_cast<std::size_t>(st.range(0));
-    spsc::yring<T> q(kBulkCap);
+    spsc::spate<T> q(kBulkCap);
     ZcProd<T> prod(q);
     ZcCons<T> cons(q);
     drive_throughput<ZcProd<T>, ZcCons<T>, T>(st, prod, cons, batch, 0, nullptr);
@@ -857,9 +857,9 @@ static void bm_stability(benchmark::State& st) {
         ->Unit(benchmark::kMicrosecond)                                        \
         ->MinTime(kMinT)
 
-#define GB_ZC_YRING(TYPE, TAG)                                                 \
-    BENCHMARK_TEMPLATE(bm_zc_yring, TYPE)                                      \
-        ->Name("ZC/yring-zerocopy/" TAG)                                       \
+#define GB_ZC_SPATE(TYPE, TAG)                                                 \
+    BENCHMARK_TEMPLATE(bm_zc_spate, TYPE)                                      \
+        ->Name("ZC/spate-zerocopy/" TAG)                                       \
         ->ArgName("batch")                                                     \
         ->Arg(64)                                                              \
         ->Arg(256)                                                             \
@@ -868,65 +868,65 @@ static void bm_stability(benchmark::State& st) {
         ->MinTime(kMinT)
 
 // ===== 1) 批量扫描：cap=4096，u64，batch 1..512 =====
-GB_BULK(u64, "yring", ad_yring<u64>);
+GB_BULK(u64, "spate", ad_spate<u64>);
 GB_BULK(u64, "LFQueue_batch", ad_lfqueue_batch<u64>);
 GB_BULK(u64, "LFQueue-emu", ad_lfqueue<u64>);
 GB_BULK(u64, "rigtorp-emu", ad_rigtorp<u64>);
 GB_BULK(u64, "moodycamel-emu", ad_moodycamel<u64>);
 
 // ===== 2) 元素大小：u8/u64/32B/64B/128B，batch 64/256 =====
-GB_ELEM(std::uint8_t, "u8", "yring", ad_yring<std::uint8_t>);
+GB_ELEM(std::uint8_t, "u8", "spate", ad_spate<std::uint8_t>);
 GB_ELEM(std::uint8_t, "u8", "LFQueue_batch", ad_lfqueue_batch<std::uint8_t>);
 GB_ELEM(std::uint8_t, "u8", "LFQueue-emu", ad_lfqueue<std::uint8_t>);
 GB_ELEM(std::uint8_t, "u8", "rigtorp-emu", ad_rigtorp<std::uint8_t>);
 GB_ELEM(std::uint8_t, "u8", "moodycamel-emu", ad_moodycamel<std::uint8_t>);
 
-GB_ELEM(u64, "u64", "yring", ad_yring<u64>);
+GB_ELEM(u64, "u64", "spate", ad_spate<u64>);
 GB_ELEM(u64, "u64", "LFQueue_batch", ad_lfqueue_batch<u64>);
 GB_ELEM(u64, "u64", "LFQueue-emu", ad_lfqueue<u64>);
 GB_ELEM(u64, "u64", "rigtorp-emu", ad_rigtorp<u64>);
 GB_ELEM(u64, "u64", "moodycamel-emu", ad_moodycamel<u64>);
 
-GB_ELEM(B32, "B32", "yring", ad_yring<B32>);
+GB_ELEM(B32, "B32", "spate", ad_spate<B32>);
 GB_ELEM(B32, "B32", "LFQueue_batch", ad_lfqueue_batch<B32>);
 GB_ELEM(B32, "B32", "LFQueue-emu", ad_lfqueue<B32>);
 GB_ELEM(B32, "B32", "rigtorp-emu", ad_rigtorp<B32>);
 GB_ELEM(B32, "B32", "moodycamel-emu", ad_moodycamel<B32>);
 
-GB_ELEM(B64, "B64", "yring", ad_yring<B64>);
+GB_ELEM(B64, "B64", "spate", ad_spate<B64>);
 GB_ELEM(B64, "B64", "LFQueue_batch", ad_lfqueue_batch<B64>);
 GB_ELEM(B64, "B64", "LFQueue-emu", ad_lfqueue<B64>);
 GB_ELEM(B64, "B64", "rigtorp-emu", ad_rigtorp<B64>);
 GB_ELEM(B64, "B64", "moodycamel-emu", ad_moodycamel<B64>);
 
-GB_ELEM(B128, "B128", "yring", ad_yring<B128>);
+GB_ELEM(B128, "B128", "spate", ad_spate<B128>);
 GB_ELEM(B128, "B128", "LFQueue_batch", ad_lfqueue_batch<B128>);
 GB_ELEM(B128, "B128", "LFQueue-emu", ad_lfqueue<B128>);
 GB_ELEM(B128, "B128", "rigtorp-emu", ad_rigtorp<B128>);
 GB_ELEM(B128, "B128", "moodycamel-emu", ad_moodycamel<B128>);
 
 // ===== 3) 容量扫描：batch=64，u64 =====
-GB_CAP("yring", ad_yring<u64>);
+GB_CAP("spate", ad_spate<u64>);
 GB_CAP("LFQueue_batch", ad_lfqueue_batch<u64>);
 GB_CAP("LFQueue-emu", ad_lfqueue<u64>);
 GB_CAP("rigtorp-emu", ad_rigtorp<u64>);
 GB_CAP("moodycamel-emu", ad_moodycamel<u64>);
 
 // ===== 4) 零拷贝 vs 拷贝：T=u64/64B/128B，batch 64/256 =====
-GB_ZC_YRING(u64, "u64");
-GB_ZC_COPY(u64, "u64", "yring-copy", ad_yring<u64>);
+GB_ZC_SPATE(u64, "u64");
+GB_ZC_COPY(u64, "u64", "spate-copy", ad_spate<u64>);
 GB_ZC_COPY(u64, "u64", "LFQueue_batch", ad_lfqueue_batch<u64>);
 GB_ZC_COPY(u64, "u64", "rigtorp-emu", ad_rigtorp<u64>);
 GB_ZC_COPY(u64, "u64", "moodycamel-emu", ad_moodycamel<u64>);
 
-GB_ZC_YRING(B64, "B64");
-GB_ZC_COPY(B64, "B64", "yring-copy", ad_yring<B64>);
+GB_ZC_SPATE(B64, "B64");
+GB_ZC_COPY(B64, "B64", "spate-copy", ad_spate<B64>);
 GB_ZC_COPY(B64, "B64", "LFQueue_batch", ad_lfqueue_batch<B64>);
 GB_ZC_COPY(B64, "B64", "rigtorp-emu", ad_rigtorp<B64>);
 GB_ZC_COPY(B64, "B64", "moodycamel-emu", ad_moodycamel<B64>);
 
-GB_ZC_YRING(B128, "B128");
-GB_ZC_COPY(B128, "B128", "yring-copy", ad_yring<B128>);
+GB_ZC_SPATE(B128, "B128");
+GB_ZC_COPY(B128, "B128", "spate-copy", ad_spate<B128>);
 GB_ZC_COPY(B128, "B128", "LFQueue_batch", ad_lfqueue_batch<B128>);
 GB_ZC_COPY(B128, "B128", "rigtorp-emu", ad_rigtorp<B128>);
 GB_ZC_COPY(B128, "B128", "moodycamel-emu", ad_moodycamel<B128>);
@@ -939,7 +939,7 @@ GB_ZC_COPY(B128, "B128", "moodycamel-emu", ad_moodycamel<B128>);
         ->Unit(benchmark::kMicrosecond)                                        \
         ->MinTime(kMinT)
 
-GB_RTT("yring", ad_yring<u64>);
+GB_RTT("spate", ad_spate<u64>);
 GB_RTT("LFQueue_batch", ad_lfqueue_batch<u64>);
 GB_RTT("LFQueue-emu", ad_lfqueue<u64>);
 GB_RTT("rigtorp-emu", ad_rigtorp<u64>);
@@ -957,7 +957,7 @@ GB_RTT("moodycamel-emu", ad_moodycamel<u64>);
         ->Unit(benchmark::kMicrosecond)                                        \
         ->MinTime(kMinT)
 
-GB_MISMATCH("yring", ad_yring<u64>);
+GB_MISMATCH("spate", ad_spate<u64>);
 GB_MISMATCH("LFQueue_batch", ad_lfqueue_batch<u64>);
 GB_MISMATCH("LFQueue-emu", ad_lfqueue<u64>);
 GB_MISMATCH("rigtorp-emu", ad_rigtorp<u64>);
@@ -973,7 +973,7 @@ GB_MISMATCH("moodycamel-emu", ad_moodycamel<u64>);
         ->Repetitions(5)                                                       \
         ->ReportAggregatesOnly(true)
 
-GB_STAB("yring", ad_yring<u64>);
+GB_STAB("spate", ad_spate<u64>);
 GB_STAB("LFQueue_batch", ad_lfqueue_batch<u64>);
 GB_STAB("LFQueue-emu", ad_lfqueue<u64>);
 GB_STAB("rigtorp-emu", ad_rigtorp<u64>);
