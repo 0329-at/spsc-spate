@@ -19,10 +19,10 @@
 // 元素值是「逻辑序号 + 1」，0 表示该槽从未被写入过的哨兵值。
 //
 // 反例开关（默认全关 = 正确协议）：
-//   -DYR_BUG_RELAXED_FLUSH    : flush 用 relaxed store（丢掉发布语义）
-//   -DYR_BUG_NOFLUSH          : flush 完全不做（tail 永不前进）
-//   -DYR_BUG_RELAXED_PREFETCH : prefetch 用 relaxed load（丢掉 acquire）
-//   -DYR_BUG_RELAXED_REFILL   : refill 用 relaxed load（丢掉 acquire）
+//   -DSPATE_BUG_RELAXED_FLUSH    : flush 用 relaxed store（丢掉发布语义）
+//   -DSPATE_BUG_NOFLUSH          : flush 完全不做（tail 永不前进）
+//   -DSPATE_BUG_RELAXED_PREFETCH : prefetch 用 relaxed load（丢掉 acquire）
+//   -DSPATE_BUG_RELAXED_REFILL   : refill 用 relaxed load（丢掉 acquire）
 #pragma once
 
 #include <atomic>
@@ -50,7 +50,7 @@ constexpr size_type mask = CAP - 1;
 static_assert(CAP >= 2, "spsc::spate requires capacity >= 2");
 static_assert((CAP & (CAP - 1)) == 0, "spsc::spate requires a power-of-two capacity");
 
-// ---- 共享状态（对应 spate.hpp:333-335）----
+// ---- 共享状态（head_ / tail_）----
 inline std::atomic<size_type> head_{0};   // consumer 写 / producer 读
 inline std::atomic<size_type> tail_{0};   // producer 写 / consumer 读
 
@@ -64,9 +64,9 @@ struct producer {
     int       next_value_ = 1;
     size_type written_ = 0;
 
-    // 对应 spate.hpp:286-291
+    // 对应 spate.hpp 的 refill()
     bool refill() noexcept {
-#if defined(YR_BUG_RELAXED_REFILL)
+#if defined(SPATE_BUG_RELAXED_REFILL)
         const size_type head = head_.load(std::memory_order_relaxed);
 #else
         const size_type head = head_.load(std::memory_order_acquire);
@@ -78,7 +78,7 @@ struct producer {
         return pcursor_ != plimit_;
     }
 
-    // 对应 spate.hpp:147-152，单元素 fast path
+    // 对应 spate.hpp 的 push()（单元素快路径）
     bool push() noexcept {
         if (pcursor_ == plimit_ && !refill()) return false;
         assert(pcursor_ < plimit_ && "push past plimit");
@@ -89,18 +89,18 @@ struct producer {
         return true;
     }
 
-    // 对应 spate.hpp:190
+    // 对应 spate.hpp 的 flush()
     void flush() noexcept {
-#if defined(YR_BUG_NOFLUSH)
+#if defined(SPATE_BUG_NOFLUSH)
         // 反例 B：完全不发布（tail 永不前进）
-#elif defined(YR_BUG_RELAXED_FLUSH)
+#elif defined(SPATE_BUG_RELAXED_FLUSH)
         tail_.store(pcursor_, std::memory_order_relaxed);   // 反例 A：丢掉 release
 #else
         tail_.store(pcursor_, std::memory_order_release);
 #endif
     }
 
-    // 对应 spate.hpp:199-201
+    // 对应 spate.hpp 的 pending()
     size_type pending() const noexcept {
         return pcursor_ - tail_.load(std::memory_order_relaxed);
     }
@@ -113,9 +113,9 @@ struct consumer {
     int       last_value_ = 0;
     size_type popped_ = 0;
 
-    // 对应 spate.hpp:206-209
+    // 对应 spate.hpp 的 prefetch()
     size_type prefetch() noexcept {
-#if defined(YR_BUG_RELAXED_PREFETCH)
+#if defined(SPATE_BUG_RELAXED_PREFETCH)
         cwindow_ = tail_.load(std::memory_order_relaxed);   // 反例 C：丢掉 acquire
 #else
         cwindow_ = tail_.load(std::memory_order_acquire);
@@ -124,7 +124,7 @@ struct consumer {
         return cwindow_ - ccursor_;
     }
 
-    // 对应 spate.hpp:212-223
+    // 对应 spate.hpp 的 pop()
     bool pop(int& out) noexcept {
         if (ccursor_ == cwindow_) return false;
         // 不变量 2：只在本次窗口内读取
@@ -145,7 +145,7 @@ struct consumer {
         return true;
     }
 
-    // 对应 spate.hpp:254
+    // 对应 spate.hpp 的 release()
     void release() noexcept {
         head_.store(ccursor_, std::memory_order_release);
     }

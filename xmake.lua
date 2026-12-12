@@ -1,103 +1,98 @@
+-- spate — 吞吐优先的有界 SPSC 环形队列（单头文件、单对象）。
+--
+-- target 一览：
+--   spate             头文件库本体（唯一需要安装/发布的 target）
+--   spate_gtest       API 正确性用例（85 个）        —— 可选依赖 gtest
+--   spate_gbench      Google Benchmark 对比基准      —— 可选依赖 benchmark
+--   spate_dimensions  手动多维度跨库基准（输出 CSV）  —— 无第三方依赖
+--
+-- 测试与基准都设了 set_default(false)：默认构建不编译它们，只有显式点名才会构建。
+--
+-- 常用命令：
+--   xmake run spate_gtest         # 按需构建并运行用例
+--   xmake build spate_gbench spate_dimensions
+--   xmake install -o dist         # 只安装头文件到 dist/include
+--   xmake f -c --no_exceptions=y  # 关闭异常路径（无法规整的容量直接 abort）
+
+set_project("spate")
+set_version("0.1.0")
+set_xmakever("2.8.0")
+set_description("Throughput-first bounded SPSC ring queue: one object, one header")
+
 add_rules("mode.debug", "mode.release")
 
-set_toolchains("mingw")
+-- Keep compile_commands.json up to date for clangd/clice.
+add_rules("plugin.compile_commands.autoupdate")
+
 set_languages("cxx23")
 set_warnings("all", "extra")
 
--- gtest / benchmark 走 xmake 的标准包管理：优先使用系统级安装
--- （MinGW 的 <prefix>/x86_64-w64-mingw32/{include,lib}，或 MSVC/vcpkg），
--- 找不到时才从源码构建。
-add_requires("benchmark")
-add_requires("gtest", {configs = {main = true}})
-add_requires("mimalloc 3.5.3", {optional = true})
+-- 测试与基准依赖一律可选：取不到就跳过对应 target，库本身始终能单独构建。
+add_requires("benchmark", {optional = true})
+add_requires("gtest", {configs = {main = true}, optional = true})
 
-target("spsc")
+-- 库自身的编译开关。
+option("no_exceptions")
+    set_default(false)
+    set_showmenu(true)
+    set_description("禁用 C++ 异常路径，定义 SPSC_SPATE_NO_EXCEPTIONS")
+option_end()
+
+-- 对比基准用到的三个上游库；只 vendored 被 include 的头文件，见 third_party/PATCHES.md。
+local function add_third_party_includes()
+    add_includedirs(
+        "third_party/SPSCQueue-master/include",
+        "third_party/readerwriterqueue-master",
+        "third_party/LFQueue-master/include")
+end
+
+-- 基准/测试的共同设置：这些二进制始终按最快优化构建，测量才有意义。
+local function setup_aux_target(name, file)
+    target(name)
+        set_kind("binary")
+        add_files(file)
+        add_deps("spate")
+        set_optimize("fastest")
+        set_default(false)
+        if is_plat("linux") then
+            add_syslinks("pthread")
+        end
+end
+
+target("spate")
     set_kind("headeronly")
-    add_headerfiles("include/(**.hpp)")
-    add_includedirs("include", { public = true })
-
-
-target("spsc_compare")
-    set_kind("binary")
-    add_deps("spsc")
-    add_files("bench/compare_bench.cpp")
-    add_packages("mimalloc")
-    add_includedirs(
-        "third_party/SPSCQueue-master/include",
-        "third_party/readerwriterqueue-master",
-        "third_party/LFQueue-master/include")
-    set_optimize("fastest")
-
-target("spsc_matrix")
-    set_kind("binary")
-    add_deps("spsc")
-    add_files("bench/compare_matrix.cpp")
-    add_packages("mimalloc")
-    add_includedirs(
-        "third_party/SPSCQueue-master/include",
-        "third_party/readerwriterqueue-master",
-        "third_party/LFQueue-master/include")
-    set_optimize("fastest")
-
--- 额外维度的对比基准（元素大小 / 批量扫描 / 宽容量扫描 / 速率失配 / 延迟分位数 /
--- 亲和性 / 稳定性）。与上面两个 target 相互独立，二进制名 spsc_dimensions。
-target("spsc_dimensions")
-    set_kind("binary")
-    add_deps("spsc")
-    add_files("bench/compare_dimensions.cpp")
-    add_packages("mimalloc")
-    add_includedirs(
-        "third_party/SPSCQueue-master/include",
-        "third_party/readerwriterqueue-master",
-        "third_party/LFQueue-master/include")
-    set_optimize("fastest")
-
--- 回归测试：单一对象吞吐优先队列（spate 风格批量 flush/prefetch）。
--- `xmake build spsc_spate_test && xmake run spsc_spate_test`，失败即非 0 退出。
-target("spsc_spate_test")
-    set_kind("binary")
-    add_deps("spsc")
-    add_files("test/spate_test.cpp")
-    add_includedirs("include")
-    set_optimize("fastest")
-    add_cxflags("-Wall", "-Wextra")
-    if is_plat("linux") then
-        add_syslinks("pthread")
+    add_headerfiles("include/(spsc/*.hpp)")
+    add_includedirs("include", {public = true})
+    if has_config("no_exceptions") then
+        add_defines("SPSC_SPATE_NO_EXCEPTIONS", {public = true})
     end
 
--- spate 的 Google Benchmark 多角度对比（批量扫描 / 元素大小 / 容量扫描 /
--- 零拷贝 vs 拷贝 / 单元素往返延迟 / 生产消费速率失配 / 稳定性）。
--- `xmake build -y spsc_spate_gbench && xmake run spsc_spate_gbench --benchmark_filter=Bulk`
-target("spsc_spate_gbench")
-    set_kind("binary")
-    add_deps("spsc")
-    add_files("bench/spate_gbench.cpp")
-    add_packages("benchmark")
-    add_links("benchmark_main")
-    add_includedirs(
-        "include",
-        "third_party/SPSCQueue-master/include",
-        "third_party/readerwriterqueue-master",
-        "third_party/LFQueue-master/include")
-    add_defines("BENCHMARK_STATIC_DEFINE")
+if has_package("gtest") then
+    setup_aux_target("spate_gtest", "test/spate_gtest_api.cpp")
+    target("spate_gtest")
+        add_packages("gtest")
+        add_links("gtest_main")
+end
+
+if has_package("benchmark") then
+    setup_aux_target("spate_gbench", "bench/spate_gbench.cpp")
+    target("spate_gbench")
+        add_packages("benchmark")
+        add_links("benchmark_main")
+        add_defines("BENCHMARK_STATIC_DEFINE")
+    add_third_party_includes()
     if is_plat("windows") then
         add_syslinks("shlwapi")
     end
-    set_optimize("fastest")
+end
 
--- gtest 版 API 正确性测试：按公开 API 分组（Capacity / Visibility / Bounds /
--- Wrap / Bulk / ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），
--- 每组都含正常路径与边界，并独立断言 flush 可见性 / 窗口快照 / release 复用 /
--- 未 flush 不可读 这四类不变量。
--- `xmake build -y spsc_spate_gtest && xmake run spsc_spate_gtest`。
-target("spsc_spate_gtest")
-    set_kind("binary")
-    add_deps("spsc")
-    add_files("test/spate_gtest_api.cpp")
-    add_packages("gtest")
-    add_links("gtest_main")
-    add_includedirs("include")
-    set_optimize("fastest")
-    if is_plat("linux") then
-        add_syslinks("pthread")
-    end
+-- 多维度套件用 Windows 的 GetLogicalProcessorInformationEx 选核/绑核，只能在 Windows 上构建。
+if is_plat("windows") then
+    setup_aux_target("spate_dimensions", "bench/compare_dimensions.cpp")
+    add_third_party_includes()
+end
+
+-- 可运行示例：examples/ 下的每个 .cpp 都自带 main，`xmake run spate_<name>` 即可。
+for _, name in ipairs({"quickstart", "patterns"}) do
+    setup_aux_target("spate_" .. name, "examples/" .. name .. ".cpp")
+end

@@ -1,0 +1,46 @@
+BasedOnStyle: LLVM
+
+Language: Cpp
+Standard: Latest
+
+# ---------- Indentation and width ----------
+IndentWidth: 4
+AccessModifierOffset: -4  # public/private shifted 4 columns left of the class body
+ContinuationIndentWidth: 4
+ColumnLimit: 100
+
+# ---------- Pointer and reference alignment ----------
+PointerAlignment: Left   # int* p: the * sticks to the type
+ReferenceAlignment: Left # const T& r: the & sticks to the type
+
+# ---------- Braces ----------
+# Attach = K&R style: opening braces of functions and namespaces stay on the same line
+BreakBeforeBraces: Attach
+
+# ---------- Short statements and blank lines ----------
+AllowShortFunctionsOnASingleLine: All
+AllowShortLambdasOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: Never # single-line if is hard to breakpoint; disabled
+AllowShortLoopsOnASingleLine: false
+InsertBraces: false
+
+# ---------- Include sorting ----------
+# Sort automatically but keep intentional groups: adding a header does not shuffle everything
+SortIncludes: CaseSensitive
+IncludeBlocks: Preserve
+
+# ---------- Modern C++ ----------
+# Long template parameter lists and requires clauses wrap for readability
+AlwaysBreakTemplateDeclarations: Yes
+IndentRequiresClause: true
+RequiresClausePosition: OwnLine
+
+# ---------- Alignment (conservative) ----------
+# No alignment of consecutive assignments/declarations: one edit does not create noise
+AlignConsecutiveAssignments: false
+AlignConsecutiveDeclarations: false
+AlignConsecutiveMacros: false
+AlignOperands: AlignAfterOperator
+
+# ---------- Other ----------
+SpacesBeforeTrailingComments: 2 # two spaces before a trailing comment

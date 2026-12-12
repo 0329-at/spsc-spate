@@ -4,7 +4,7 @@
 //   write()/read()/drain()、reserve()/commit()、peek()/advance()、fill()
 //
 // 两个建模要点：
-// 1. 批量搬运的索引用 `(cursor + i) & mask` 表达，这与 ring.hpp 里
+// 1. 批量搬运的索引用 `(cursor + i) & mask` 表达，这与实现里
 //    「两段拷贝：先 [idx, cap) 再 [0, rest)」等价，能验证回绕索引是否正确。
 // 2. 零拷贝路径必须验证「返回区间不跨缓冲区末尾」以及「commit/advance
 //    只推进游标、不发布/不释放」这两条语义。
@@ -86,7 +86,7 @@ struct producer {
         if (n > room) n = room;
         const size_type idx = pcursor_ & mask;
         const size_type contig = cap - idx;
-#if !defined(YRB_BUG_NO_TRUNCATE)
+#if !defined(SPATE_BUG_NO_TRUNCATE)
         if (n > contig) n = contig;   // 正确：不跨缓冲区末尾
 #endif
         out_n = n;
@@ -141,7 +141,7 @@ struct consumer {
         size_type avail = cwindow_ - ccursor_;
         const size_type idx = ccursor_ & mask;
         const size_type contig = cap - idx;
-#if !defined(YRB_BUG_NO_TRUNCATE)
+#if !defined(SPATE_BUG_NO_TRUNCATE)
         if (avail > contig) avail = contig;   // 正确：不跨缓冲区末尾
 #endif
         out_n = avail;

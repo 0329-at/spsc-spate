@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux / ${{ matrix.cxx }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cxx: g++
+            toolchain: gcc
+          - cxx: clang++
+            toolchain: clang
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
+      - name: Configure
+        run: xmake f -c -y -m release --toolchain=${{ matrix.toolchain }}
+      - name: Build (library, tests, examples)
+        run: xmake build -y spate_gtest spate_quickstart spate_patterns
+      - name: Unit tests
+        run: xmake run spate_gtest
+      - name: Examples
+        run: |
+          xmake run spate_quickstart
+          xmake run spate_patterns
+      - name: Header-only use (no build system)
+        run: |
+          ${{ matrix.cxx }} -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/quickstart.cpp -o /tmp/quickstart
+          /tmp/quickstart
+          ${{ matrix.cxx }} -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/patterns.cpp -o /tmp/patterns
+          /tmp/patterns
+
+  macos:
+    name: macOS / clang++
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: Configure
+        run: xmake f -c -y -m release --toolchain=clang
+      - name: Build (library, tests, examples)
+        run: xmake build -y spate_gtest spate_quickstart spate_patterns
+      - name: Unit tests
+        run: xmake run spate_gtest
+      - name: Examples
+        run: |
+          xmake run spate_quickstart
+          xmake run spate_patterns
+      - name: Header-only use (no build system)
+        run: |
+          clang++ -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/quickstart.cpp -o /tmp/quickstart
+          /tmp/quickstart
+          clang++ -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/patterns.cpp -o /tmp/patterns
+          /tmp/patterns

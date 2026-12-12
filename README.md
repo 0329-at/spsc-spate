@@ -1,37 +1,80 @@
 ﻿[简体中文](README.zh-CN.md) | English
 
+[![CI](https://github.com/0329-at/spate/actions/workflows/ci.yml/badge.svg)](https://github.com/0329-at/spate/actions/workflows/ci.yml)
+
 # spsc::spate
 
-A throughput-first **bounded SPSC ring queue**: a single object, a single header, zero dependencies,
-lock-free and wait-free. It applies ypipe-style batch flush / prefetch to a fixed-capacity ring, so that
-**the cost of cross-core synchronization is amortized from per-element to per-batch**.
+`spsc::spate<T>` is a **bounded single-producer/single-consumer ring queue** built for **throughput**:
+one object, one header, zero dependencies, lock-free and wait-free. It publishes in batches and returns
+slots in batches, so cross-core synchronization is paid **once per batch instead of once per element**.
+
+It is meant for data-plane pipelines where one thread moves as much data as it can while another drains
+it as fast as it can — market-data fan-out, log and telemetry shipping, audio/video frame hand-off, IPC
+staging buffers. It is **not** a request/response channel: on a single-element ping-pong other SPSC
+queues are 14–19 % faster, and that trade-off is deliberate (see §6).
 
 ```cpp
-// sketch: Msg's definition, the batch construction and consume() are omitted
 #include <spsc/spate.hpp>
 
-spsc::spate<Msg> q(4096);   // one object, on the stack or on the heap
+#include <cstdint>
+#include <thread>
 
-// producer thread
-for (auto& m : batch) q.push(m);   // 0 atomics
-q.flush();                         // 1 release store
+int main() {
+    spsc::spate<std::uint64_t> q(1024);   // one object, on the stack or on the heap
 
-// consumer thread
-if (q.prefetch() > 0) {            // 1 acquire load opens the window
-    Msg m;
-    while (q.pop(m)) consume(m);   // 0 atomics
-    q.release();                   // 1 release store
+    std::thread producer([&] {
+        for (std::uint64_t i = 0; i < 1000; ++i) {
+            if (!q.push(i)) break;        // 0 atomics; false when the ring is full
+        }
+        q.close();                        // flush + set the "producer done" flag
+    });
+
+    std::uint64_t received = 0;
+    for (;;) {
+        if (q.prefetch() == 0) {          // 1 acquire load opens the window
+            if (q.producer_closed()) break;
+            std::this_thread::yield();
+            continue;
+        }
+        std::uint64_t v = 0;
+        while (q.pop(v)) ++received;      // 0 atomics
+        q.release();                      // 1 release store
+    }
+    producer.join();
+    return received == 1000 ? 0 : 1;
 }
 ```
 
 | Property | Value |
 | --- | --- |
-| Topology | SPSC (strictly one reader, one writer) |
-| Capacity | Bounded; the requested value is rounded up to the smallest power of two (minimum 2) |
-| Blocking semantics | None: failure returns `false` / `0`; it neither spins nor blocks |
-| Dependency | **C++23** (`set_languages("cxx23")`) |
-| Files | Only `include/spsc/spate.hpp` |
-| Ownership | No shared ownership: the object must outlive both threads |
+| Topology | SPSC — exactly one producer thread and one consumer thread |
+| Capacity | Bounded ring; the requested capacity is rounded up to a power of two (minimum 2) |
+| Waiting | None: every call returns immediately (`false` / `0`); polling is the caller's policy |
+| Atomics | 0 per element to write and to read; 1 release store + 1 acquire load per batch |
+| Copy | Optional: `write`/`read` copy, `reserve`/`commit` + `peek`/`advance` write and read in place |
+| Language | **C++23** |
+| Dependencies | None; a single header, `include/spsc/spate.hpp` |
+| Element type | any `T` with nothrow move construction and nothrow destruction; zero-copy additionally requires trivially copyable |
+| Lifetime | the object must outlive both threads: no shared ownership, no reference counting |
+| Platforms | x86-64, arm64, ppc64, s390x; GCC, Clang, MSVC |
+
+### Design goals
+
+| Goal | How it is met |
+| --- | --- |
+| Amortize synchronization | each end keeps a private cursor; the two shared atomics are touched only at batch boundaries |
+| One allocation, one object | the buffer is allocated once in the constructor; `spate` is neither copyable nor movable |
+| No hidden cost | no locks, no spinning, no virtual dispatch, no `std::function`, no per-element atomics |
+| Predictable memory behaviour | fixed capacity, no growth, no reallocation; a full ring fails instead of blocking |
+
+### Non-goals
+
+| Non-goal | Reason |
+| --- | --- |
+| MPMC, priority or fairness | this is an SPSC queue; any other split of work across threads is UB |
+| Blocking / waiting when full or empty | every call returns immediately; the waiting policy belongs to the caller |
+| Unbounded growth | the capacity is fixed at construction |
+| Runtime polymorphism | no virtual queues and no `std::function`: that is the precondition for zero per-element atomics |
 
 ---
 
@@ -48,6 +91,8 @@ if (q.prefetch() > 0) {            // 1 acquire load opens the window
 9. [Build, test, and benchmarks](#9-build-test-and-benchmarks)
 10. [Data sources and measurement conditions](#10-data-sources-and-measurement-conditions)
 11. [API overview](#11-api-overview)
+12. [Integration](#12-integration)
+13. [License](#13-license)
 
 ---
 
@@ -59,6 +104,13 @@ data across as fast as it can, the other takes it out as fast as it can.
 
 The design has exactly one core decision: **each end keeps a private cursor, and the two ends touch the
 shared atomic variables only at batch boundaries.**
+
+Two consequences follow, and they are why this library exists at all:
+
+| Consequence | Meaning |
+| --- | --- |
+| Throughput is flat in the element count | a batch of *n* costs the same shared-memory traffic as a batch of 1 |
+| Element size is nearly free up to 64 B | above that, the zero-copy path removes the copy altogether |
 
 | Role | Methods | Owning thread |
 | --- | --- | --- |
@@ -104,8 +156,8 @@ into the ring and the consumer read straight from it. Measured (`ZC/*`, ns/eleme
 | 128 B | 64 | 15.60 | 21.51 | 1.38× |
 | 128 B | 256 | 25.50 | 29.36 | 1.15× |
 
-> The same group of experiments recorded in the header comment gives 1.9× for `u64`, 1.5×
-> for 64 B and 1.2× for 128 B. The magnitude and the direction agree; absolute values vary with the machine.
+ > Reruns recorded in the header comment give 1.9× for `u64`, 1.5× for 64 B and 1.2× for
+ > 128 B. The direction is stable; absolute values vary with machine and run.
 
 ## 3. Quick start
 
@@ -161,6 +213,13 @@ int main() {
 }
 ```
 
+This example is a compiled, runnable file: [`examples/quickstart.cpp`](examples/quickstart.cpp).
+
+```sh
+xmake run spate_quickstart                                                          # with the build file
+g++ -std=c++23 -O2 -Iinclude examples/quickstart.cpp -o quickstart && ./quickstart   # without it
+```
+
 Three ordering requirements; getting them wrong means UB or a dead wait:
 
 1. **`close()` is called by the producer thread after the last batch has been written** (internally it
@@ -171,7 +230,8 @@ Three ordering requirements; getting them wrong means UB or a dead wait:
 
 ## 4. Five usage forms
 
-The snippets below are each independently compilable. They assume `Quote` is a message type of your own
+The snippets below are the exact functions from [`examples/patterns.cpp`](examples/patterns.cpp), a
+single runnable program (`xmake run spate_patterns`). They assume `Quote` is a message type of your own
 (of the form `struct Quote { std::uint64_t ts; double px; };`).
 
 ### 4.1 Single element: `push` / `flush` + `prefetch` / `pop` / `release`
@@ -443,7 +503,7 @@ queue, it is not a property of the queue.
 
 ## 8. Correctness guarantees
 
-Three layers of evidence, from formal semantics down to low-level assertions.
+Two layers of evidence, from formal semantics down to behavioral assertions.
 
 ### 8.1 GenMC formal verification
 
@@ -457,24 +517,19 @@ model, exhaustive exploration of the execution space):
 | 6 scenarios dedicated to the invariants (invisible before flush / window snapshot / no overwrite / reusable after release / no loss / no race) | 12 scenarios | `No errors` |
 | Batch and zero-copy extensions (`write`/`read`/`drain`, `reserve`/`commit`/`peek`/`advance`, wrap-around indexing, not crossing the end) | 6 combinations, 7,397 executions in total | `No errors` |
 
-Counterexample engineering proves that the model does have detection power — turn any `release` /
-`acquire` into `relaxed`, delete the `flush()`, or let `reserve`/`peek` not truncate at the end of the
-buffer, and GenMC immediately reports `Non-atomic race` or an assertion failure: all 7 injected defects
-were detected.
+Negative controls show that the model does have detection power: turning any `release` / `acquire` into
+`relaxed`, deleting the `flush()`, or letting `reserve`/`peek` not truncate at the end of the buffer makes
+GenMC report `Non-atomic race` or an assertion violation. All 7 injected defects are detected.
 
-Details and raw logs:
+Details:
 
-- [`formal/genmc/README.md`](formal/genmc/README.md) — main protocol, including the paper proof of the six invariants and the GenMC evidence
-- [`formal/genmc/README_bulk.md`](formal/genmc/README_bulk.md) — batch/zero-copy extensions, including the counterexample that "wrap-around truncation is a precondition of correctness"
+ - [`formal/genmc/README.md`](formal/genmc/README.md) — the protocol model, the paper proof of the six invariants, the case matrix and the negative controls
+ - [`formal/genmc/README_bulk.md`](formal/genmc/README_bulk.md) — the batch and zero-copy extensions, including why "truncate at the end of the buffer" is a correctness precondition
 
-Real bugs this verification has caught in the past: a batch `memcpy` that did not truncate at the end of
-the buffer — the single-element path was unaffected, neither the smoke test nor the two-thread stress
-test caught it, and only randomized differential testing and the GenMC model exposed it.
-
-### 8.2 GoogleTest: 83 test cases
+### 8.2 GoogleTest: 85 test cases
 
 `test/spate_gtest_api.cpp` is grouped by public API (Capacity / Visibility / Bounds / Wrap / Bulk /
-ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded): 11 suites, 83 test cases, and four
+ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded): 11 suites, 85 test cases, and four
 classes of invariants are each asserted by their own cases:
 
 | Invariant | How it is asserted |
@@ -484,31 +539,30 @@ classes of invariants are each asserted by their own cases:
 | I3 the producer can only reuse slots after `release` | `prefetch`/`pop` themselves do not return space |
 | I4 unflushed data is unreadable at any moment | includes "appending writes while a window is already open" |
 
-### 8.3 Regression test: 400,103 assertions
-
-`test/spate_test.cpp` is a differential regression that does not use an assertion framework: 7 groups of
-functional cases (capacity admission / flush visibility / full-empty boundaries / wrap-around / bulk
-transfer / lifetime / close) + zero-copy bulk + randomized differential testing with 2 seeds (against
-`std::deque`, covering wrap-around and partial success) + 4 groups of two-thread high-volume runs (batch
-1/8/64/1024, up to 2 million elements), printing `400103 checks, 0 failures`.
-
 ## 9. Build, test, and benchmarks
 
 ```sh
-# build (three targets: gtest cases, regression test, benchmark)
-xmake build -y spsc_spate_gtest spsc_spate_test spsc_spate_gbench
+# install the header-only library (writes dist/include/spsc/spate.hpp)
+xmake install -o dist
 
-# the 83 API correctness cases (on the order of 0.1 s)
-xmake run spsc_spate_gtest
+# the 85 API correctness cases (on the order of 0.1 s); `xmake run` builds on demand
+xmake run spate_gtest
 
-# the 400,103-assertion regression (includes the two-thread stress run, also on the order of 0.1 s)
-xmake run spsc_spate_test
+# seven benchmark groups, filtered as needed (benchmarks stay out of the default build)
+xmake run spate_gbench --benchmark_filter=Bulk
+xmake run spate_gbench --benchmark_filter='ZC/|Rtt/'
+xmake run spate_gbench --benchmark_filter=Cap
 
-# seven benchmark groups, filtered as needed
-xmake run spsc_spate_gbench --benchmark_filter=Bulk
-xmake run spsc_spate_gbench --benchmark_filter='ZC/|Rtt/'
-xmake run spsc_spate_gbench --benchmark_filter=Cap
+# the multi-dimension cross-library suite behind bench/results_dimensions*.csv
+xmake run spate_dimensions
+
+# the two runnable examples
+xmake run spate_quickstart
+xmake run spate_patterns
 ```
+
+`spate_dimensions` is Windows-only: it picks and pins cores through `GetLogicalProcessorInformationEx`.
+Everything else builds on any platform the toolchain supports.
 
 The seven angles of the benchmark (one `BENCHMARK` group each, selectable by prefix with
 `--benchmark_filter`):
@@ -523,18 +577,32 @@ The seven angles of the benchmark (one `BENCHMARK` group each, selectable by pre
 | `Mismatch/` | fast producer, slow consumer (busy-wait injected on the consumer side) | 0/40/160 reference cycles per element |
 | `Stability/` | variance across windows with the same configuration | 5 repetitions |
 
-Two build details:
+Four build details:
 
 1. **gtest / benchmark are optional dependencies.** If `has_package("gtest")` / `has_package("benchmark")`
-   is false, `xmake.lua` simply skips the `spsc_spate_gtest` and `spsc_spate_gbench` targets — the
-   library itself and `spsc_spate_test` still build and run. Install them with `xmake require gtest benchmark`
-   (needs MSVC, or a system-wide gtest/benchmark for your toolchain).
-2. The fairness conventions of the benchmark are written in the header of `bench/spate_gbench.cpp`: the
+   is false, `xmake.lua` skips the `spate_gtest` / `spate_gbench` targets; the library itself and
+   `spate_dimensions` (no third-party include) still build. Install them with `xmake require gtest benchmark`,
+   or point xmake at a system-wide gtest/benchmark for your toolchain.
+2. **Only the header is installed.** The test and benchmark binaries set `set_default(false)`: they are
+   built when named explicitly (or on demand by `xmake run`) and never end up in `xmake install`.
+3. If xmake cannot detect a toolchain on its own (for example MinGW installed outside `PATH`), configure
+   one explicitly: `xmake f --toolchain=mingw --mingw=<mingw-root>`.
+4. The fairness conventions of the benchmark are written in the header of `bench/spate_gbench.cpp`: the
    two end threads are reused across iterations, the window boundary uses a gen-counter handshake of
    `release`/`acquire` (thread creation is not counted), three threads are pinned to three different
    physical cores, and every benchmark first runs a 4096-element verification window (the
    `verify_errors` counter). Opponents without a batch API emulate batching with an element-at-a-time
    loop and are marked `-emu`.
+
+### Platform and compiler support
+
+| Item | Support |
+| --- | --- |
+| Compilers | GCC, Clang and MSVC in C++23 mode (the header uses `std::bit_ceil`, `std::assume_aligned`, `requires` clauses and `std::construct_at`) |
+| Architectures | x86-64 / arm64 / ppc64 use 128 B separation, s390x 256 B, anything else 64 B; override with `-DSPSC_SPATE_SEPARATION=<bytes>` |
+| Exceptions | on by default; `-DSPSC_SPATE_NO_EXCEPTIONS` (or `xmake f --no_exceptions=y`) replaces the single `throw` with `std::abort()`, so the header also builds under `-fno-exceptions` |
+| Cold path | `refill()` is `noinline`; override the attribute with `-DSPSC_SPATE_NOINLINE=<attr>` before including the header |
+| Alignment | the buffer is allocated with `max(alignof(T), 64)` alignment; the object itself is `alignas(SPSC_SPATE_SEPARATION)` |
 
 ## 10. Data sources and measurement conditions
 
@@ -544,13 +612,13 @@ Every number in this document has a source; there are no estimates:
 | --- | --- |
 | the 0.17 ns / 3.9 ns cost breakdown, `+35%` (37→55 ns), `cap=256` 2.6–4.4 ns, `cap=4096` ~0.6 ns, zero-copy 1.9×/1.5×/1.2× | measurements recorded in the header comment of `include/spsc/spate.hpp` |
 | all tables in 5.3 / 5.4 / section 2 (Bulk, Cap, ZC, Rtt) | `bench/spate_gbench.cpp` (commands below), `manual_time`, `min_time=0.15 s` per group, taking the `ns_per_elem` / `ns_per_rtt` reported by gbench |
-| historical cross-checks (same magnitude, different absolute values) | `bench/results_dimensions.csv`, `bench/results_dimensions.csv` (the multi-dimension suite of `bench/compare_dimensions.cpp`, median of 4 rounds) |
+| cross-check of every table on the multi-dimension suite | `bench/results_dimensions.csv` (4-round medians) and `bench/results_dimensions_raw.csv` (per-round values), both from `bench/compare_dimensions.cpp` |
 | GenMC execution counts | the case matrices in `formal/genmc/README.md`, `formal/genmc/README_bulk.md` |
-| 84 cases / 400,103 assertions | the actual output of `xmake run spsc_spate_gtest`, `xmake run spsc_spate_test` |
+| 85 test cases / 11 suites | the actual output of `xmake run spate_gtest` (`85 tests from 11 test suites ran`, `[  PASSED  ] 85 tests`) |
 
 ```sh
-xmake run spsc_spate_gbench --benchmark_filter='Bulk/|Cap/'
-xmake run spsc_spate_gbench --benchmark_filter='Rtt/|ZC/'
+xmake run spate_gbench --benchmark_filter='Bulk/|Cap/'
+xmake run spate_gbench --benchmark_filter='Rtt/|ZC/'
 ```
 
 A note on reading the numbers: repeated runs of the same configuration scatter noticeably (the
@@ -600,15 +668,62 @@ then decide your own `capacity` / `batch`.
 
 ---
 
+## 12. Integration
+
+`spsc::spate` is one header and has no dependencies; there is nothing to link against.
+
+### Copy the header
+
+Put `include/spsc/spate.hpp` anywhere on your include path and compile with C++23:
+
+```sh
+g++ -std=c++23 -O2 -Iinclude main.cpp -o app
+```
+
+### CMake
+
+Vendor the header (for example under `third_party/spate/include`) and expose it as an `INTERFACE` target:
+
+```cmake
+add_library(spate INTERFACE)
+target_include_directories(spate INTERFACE third_party/spate/include)
+target_compile_features(spate INTERFACE cxx_std_23)
+target_link_libraries(app PRIVATE spate)
+```
+
+### xmake
+
+```lua
+add_includedirs("third_party/spate/include")   -- or dist/include after `xmake install -o dist`
+```
+
+### Install
+
+```sh
+xmake install -o dist      # writes dist/include/spsc/spate.hpp
+```
+
+**Requirements**: C++23 (`std::bit_ceil`, `std::assume_aligned`, `requires` clauses, `std::construct_at`).
+Tests need GoogleTest and the benchmarks need Google Benchmark; both are optional and never required by
+the library itself.
+
+## 13. License
+
+MIT — see [LICENSE](LICENSE).
+
+The benchmarks link against third-party queues vendored under [`third_party/`](third_party/); their
+licenses are reproduced there, and [`third_party/PATCHES.md`](third_party/PATCHES.md) records the one
+change made to them.
+
 ## Appendix: Relation to other SPSC queues
 
-Compared with the opponents in the benchmarks here:
+The benchmarks compare against three widely used SPSC queues:
 
 | Library | Publication strategy | Batch API | Relation to this library |
 | --- | --- | --- | --- |
 | `rigtorp/SPSCQueue` | immediate per-element publication | none | better single-element latency (210.7 vs 250.6 ns/round trip); loses in batch scenarios |
 | `moodycamel/ReaderWriterQueue` | immediate per-element publication (lock-free but spinning) | none | as above; noticeably faster at `batch=1` (12.9 vs 46.5 ns/element) |
-| `LFQueue SPSCQueue` | immediate per-element publication | none | 315.5 ns round trip; its batch version is worse (436.1 ns, the slowest of this round) |
+| `LFQueue SPSCQueue` | immediate per-element publication | none | 315.5 ns round trip; its batch version is slower still (436.1 ns, the slowest here) |
 | `LFQueue SPSCQueueBatch` | true batch (`publish_batch`) | yes | the only opponent that publishes "at the same frequency"; at `batch in {256, 512}` it and this library trade wins |
 
 **Conclusion**: batching is not unique to this library; the trade-off here is **making it the only

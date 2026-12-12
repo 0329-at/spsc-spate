@@ -1,14 +1,16 @@
-﻿**语言**：本文档目前只有简体中文版，英文版暂未提供（an English version is not available yet）。
+**语言**：本文档目前只有简体中文版，英文版暂未提供（an English version is not available yet）。
 
 # `spsc::spate<T>` API 参考
 
 | 项 | 值 |
 | --- | --- |
+| 定位 | 吞吐优先的有界 SPSC 环形队列：单对象、单头文件、零依赖 |
 | 头文件 | [`include/spsc/spate.hpp`](../include/spsc/spate.hpp) |
 | 命名空间 | `spsc` |
 | 语言标准 | **C++23**（`std::bit_ceil`、`std::assume_aligned`、`requires`、`std::construct_at`） |
 | 形式化验证记录 | [`formal/genmc/README.md`](../formal/genmc/README.md)、[`formal/genmc/README_bulk.md`](../formal/genmc/README_bulk.md) |
-| 行为测试 | [`test/spate_gtest_api.cpp`](../test/spate_gtest_api.cpp)（84 个用例） |
+| 行为测试 | [`test/spate_gtest_api.cpp`](../test/spate_gtest_api.cpp)（85 个用例） |
+| 可运行示例 | [`examples/quickstart.cpp`](../examples/quickstart.cpp)、[`examples/patterns.cpp`](../examples/patterns.cpp) |
 
 `spsc::spate<T>` 是一个**吞吐优先**的有界单生产者/单消费者（SPSC）环形队列，以单一对象
 （不是两端各自持有句柄）的形式存在。它的核心设计是把跨核同步的成本从「每元素一次」
@@ -301,7 +303,7 @@ B4/B5 的检出条件值得记一笔：`CAP=2 ROUNDS=2` **检不出来**（`refi
 | --- | --- | --- | --- |
 | `SPSC_SPATE_SEPARATION` | `__s390x__` 为 256；`__x86_64__` / `_M_X64` / `__aarch64__` / `_M_ARM64` / `__powerpc64__` 为 128；其余为 64 | 缓存行分离粒度（字节） | 类本体的 `alignas`，以及每个状态分组的起始对齐 |
 | `SPSC_SPATE_NOINLINE` | MSVC 为 `__declspec(noinline)`；GCC/Clang 为 `__attribute__((noinline))`；否则为空 | 禁止内联 | 只作用于私有冷路径 `refill()`，避免把「重算窗口」的代码挤进 `push` 热路径 |
-| `SPSC_NO_EXCEPTIONS` | 未定义 | 去掉构造期的抛异常路径 | `spate(size_type)` 在容量非法时由 `throw std::invalid_argument` 改为 `std::abort()` |
+| `SPSC_SPATE_NO_EXCEPTIONS` | 未定义 | 去掉构造期的抛异常路径 | `spate(size_type)` 在请求容量大到无法向上规整时，由 `throw std::length_error` 改为 `std::abort()` |
 
 `SPSC_SPATE_SEPARATION` 的实际效果：对象内部被切成 6 个互相独立对齐的块——
 `cap_/mask_/buf_`、`head_`、`tail_`、`flags_`、生产者组（`pcursor_/plimit_/reserved_`）、
@@ -309,9 +311,9 @@ B4/B5 的检出条件值得记一笔：`CAP=2 ROUNDS=2` **检不出来**（`refi
 `sizeof(spsc::spate<int>) == 768`、`alignof == 128`，正好是 6 × 128。
 调小它能省内存，但会让 `head_` 与 `tail_` 落进同一缓存行、彼此冲刷——那正是分离要避免的事。
 
-`SPSC_NO_EXCEPTIONS` 只影响容量校验这一处，**不改变** `::operator new` 的失败行为：分配失败时库不做兜底
-（通常仍会走到 `std::bad_alloc` 或 `abort`）。实测：`-DSPSC_NO_EXCEPTIONS -fno-exceptions` 下用非法容量构造，
-进程在进入构造函数后立即终止，不返回。
+`SPSC_SPATE_NO_EXCEPTIONS` 只影响容量校验这一处，**不改变** `::operator new` 的失败行为：分配失败时库不做兜底
+（通常仍会走到 `std::bad_alloc` 或 `abort`）。实测：`-DSPSC_SPATE_NO_EXCEPTIONS -fno-exceptions` 下用超出
+可规整范围的容量构造，进程立即终止，不返回。构建系统里对应 `xmake f --no_exceptions=y`。
 
 ---
 
@@ -342,7 +344,8 @@ namespace spsc { using spate_size_type = std::size_t; }
 **为什么下限是 2**：容量 1 时取模退化为恒定索引，无法区分「空」与「满」，
 所以不存在「容量 1 也正确」的规整方式。
 
-**参数**：`n` —— 请求的容量（元素个数），任何 `size_t` 值都可传入。
+**参数**：`n` —— 请求的容量（元素个数）。前置条件 `n <= 2^(bits-1)`（`bits = sizeof(size_type) * 8`）；
+再大时 `std::bit_ceil` 的结果不可表示，标准规定是 UB（`spate` 构造函数会先拦截这类请求）。
 
 **返回值**：`spate_size_type`。最小的、`>= 2` 的、不小于 `n` 的 2 的幂。
 
@@ -350,7 +353,7 @@ namespace spsc { using spate_size_type = std::size_t; }
 
 **复杂度**：O(1)，0 个原子操作；`constexpr`，可在编译期求值。
 
-**前置条件 / 后置条件**：无副作用。结果总是满足 `spate_valid_capacity`。
+**前置条件 / 后置条件**：见上，`n` 不得大到无法规整。无副作用；结果总是满足 `spate_valid_capacity`。
 
 **示例**
 
@@ -506,17 +509,18 @@ explicit spate(size_type capacity);
 
 **效果**（按执行顺序）：
 
-1. 成员初始化：`cap_ = capacity`、`mask_ = capacity - 1`（此时尚未校验）。
-2. 校验 `spate_valid_capacity(capacity)`；不合法则 `throw std::invalid_argument(...)`；
-   若定义了 `SPSC_NO_EXCEPTIONS`，改为 `std::abort()`。
-3. 分配缓冲区：`::operator new(sizeof(T) * capacity, std::align_val_t{64})`。此时**不构造**任何元素，
-   `buf_` 指的是未初始化存储。
+1. 成员初始化：`cap_ = spate_round_up(capacity)`、`mask_ = cap_ - 1`。
+2. 溢出检查：若请求量超过 `2^(bits-1)`（`bits = sizeof(size_type) * 8`），`std::bit_ceil` 的结果不可表示
+   （标准规定此时是 UB），因此先拦截并 `throw std::length_error(...)`；若定义了 `SPSC_SPATE_NO_EXCEPTIONS`，
+   改为 `std::abort()`。
+3. 分配缓冲区：`::operator new(sizeof(T) * cap_, std::align_val_t{buf_alignment})`，其中
+   `buf_alignment = max(alignof(T), 64)`。此时**不构造**任何元素，`buf_` 指的是未初始化存储。
 
 构造完成后队列为空：`pending() == 0`、`available() == 0`、`empty() == true`、`size_approx() == 0`、
 两个关闭标志均为 `false`。
 
-**参数**：`capacity` —— 槽位数（不是字节数）。前置条件 `spate_valid_capacity(capacity)`，
-即 `capacity >= 2` 且为 2 的幂。
+**参数**：`capacity` —— 请求的槽位数（不是字节数）。任意值都接受：会被向上规整到最小的 2 的幂，
+且不小于 2（`0`/`1` 都规整为 `2`）。实际容量用 [`capacity()`](#101-capacity) 读取。
 
 **返回值**：不适用（构造函数）。
 
@@ -524,9 +528,9 @@ explicit spate(size_type capacity);
 
 | 场景 | 行为 |
 | --- | --- |
-| 容量非法，未定义 `SPSC_NO_EXCEPTIONS` | 抛 `std::invalid_argument`（`<stdexcept>`），对象未构造 |
-| 容量非法，定义了 `SPSC_NO_EXCEPTIONS` | `std::abort()`，进程立即终止 |
-| 内存分配失败 | 由 `::operator new` 决定（通常抛 `std::bad_alloc`）；`SPSC_NO_EXCEPTIONS` 不影响这一条 |
+| 请求量大到无法规整，未定义 `SPSC_SPATE_NO_EXCEPTIONS` | 抛 `std::length_error`（`<stdexcept>`），对象未构造 |
+| 同上，但定义了 `SPSC_SPATE_NO_EXCEPTIONS` | `std::abort()`，进程立即终止 |
+| 内存分配失败 | 由 `::operator new` 决定（通常抛 `std::bad_alloc`）；`SPSC_SPATE_NO_EXCEPTIONS` 不影响这一条 |
 
 **内存序**：不涉及原子操作。对象内三个 `std::atomic` 成员初始化为 0。但**对象被安全交给两条线程之前，
 必须由调用方建立自己的 happens-before**：最稳的写法是在线程启动之前构造（`std::thread` 的构造本身
@@ -537,26 +541,29 @@ explicit spate(size_type capacity);
 
 **前置条件 / 后置条件**：
 
-- 前置：`capacity` 合法；若要在两条线程中使用，构造必须发生在两端启动之前。
-- 后置：队列为空；两端都尚未开始；`capacity()` 返回传入值。
+ - 前置：无（任意 `capacity` 都会被规整）；若要在两条线程中使用，构造必须发生在两端启动之前。
+ - 后置：队列为空；两端都尚未开始；`capacity()` 返回向上规整后的值（`>= 2` 且为 2 的幂）。
 
 **示例**
 
 ```cpp
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 
 void demo_construct() {
-    spsc::spate<int> q(8);   // 2 的幂，合法
+    spsc::spate<int> q(8);        // 已是 2 的幂：capacity() == 8
+    spsc::spate<int> rounded(3);  // 规整为 4，不抛异常
+    (void)rounded;
 
     bool rejected = false;
     try {
-        spsc::spate<int> bad(3);   // 非 2 的幂
-        (void)bad;
-    } catch (const std::invalid_argument&) {
+        spsc::spate<int> huge(SIZE_MAX);   // 无法规整：抛 length_error
+        (void)huge;
+    } catch (const std::length_error&) {
         rejected = true;
     }
-    (void)rejected;   // 未定义 SPSC_NO_EXCEPTIONS 时为 true
+    (void)rejected;   // 未定义 SPSC_SPATE_NO_EXCEPTIONS 时为 true
 }
 ```
 
@@ -847,7 +854,7 @@ void demo_fill() {
 4. `out_n = n`；`reserved_ = n`；返回 `n ? buf_ + idx : nullptr`。
 
 返回的区间**永远不跨越缓冲区末尾**：回绕的代价是多一次往返，而不是一次分裂拷贝。
-这也是 GenMC 验证过的正确性前提（`YRB_BUG_NO_TRUNCATE` 反例：不截断就报 `Non-atomic race`）。
+这也是 GenMC 验证过的正确性前提（`SPATE_BUG_NO_TRUNCATE` 反例：不截断就报 `Non-atomic race`）。
 
 **参数**
 
@@ -1527,9 +1534,9 @@ void demo_close_from_consumer() {
 [[nodiscard]] size_type capacity() const noexcept;
 ```
 
-**效果**：返回构造时传入的容量 `cap_`。
+**效果**：返回向上规整后的容量 `cap_`（构造参数向上取整到 2 的幂，下限 2）。
 
-**参数**：无。**返回值**：`size_type`，恒等于构造参数，`>= 2` 且为 2 的幂。
+**参数**：无。**返回值**：`size_type`，等于构造参数向上规整到的 2 的幂（`>= 2`）。
 
 **内存序**：不适用。**0 个原子操作**（`cap_` 构造后不再改变，读它不涉及跨线程通信）。
 
@@ -1774,7 +1781,7 @@ void demo_size_approx() {
 
 | 本文的语义 | 验证方式 | 反例工程 |
 | --- | --- | --- |
-| `write` / `read` 的回绕处理（`(cursor + i) & mask` 等价于两段拷贝） | `sp_bulk_driver.cpp`，6 组 CAP × ROUNDS × BATCH 共 7597 个完整执行，无断言失败、无竞争 | `YRB_BUG_NO_TRUNCATE` → `Non-atomic race` |
+| `write` / `read` 的回绕处理（`(cursor + i) & mask` 等价于两段拷贝） | `sp_bulk_driver.cpp`，6 组 CAP × ROUNDS × BATCH 共 7,397 个完整执行，无断言失败、无竞争 | `SPATE_BUG_NO_TRUNCATE` → `Non-atomic race` |
 | `reserve` / `peek` 返回的区间**不跨缓冲区末尾** | 同上（模型断言「返回区间不跨末尾」） | 同上——这条反例正是「截断不是可选优化，而是正确性前提」的证据 |
 | `commit` / `advance` 只推进游标，不发布也不释放 | 同上（模型里 `commit`/`advance` 不改 `tail_` / `head_`） | — |
 | `fill` ≡ `write` + `flush`、`drain` ≡ `prefetch` + `read` + `release` | 由组成操作的不变量覆盖（`README_bulk.md` 末节说明未单独做反例） | — |
@@ -1868,7 +1875,7 @@ void demo_size_approx() {
 
 - 所有结论逐条由 [`include/spsc/spate.hpp`](../include/spsc/spate.hpp) 的代码推出，未做推测；
 - 所有 `cpp` 示例片段都被抽取出来，以 `g++ 16.2 -std=c++23 -Wall -Wextra -Werror` 编译通过；
-- `SPSC_NO_EXCEPTIONS` 路径以 `-DSPSC_NO_EXCEPTIONS -fno-exceptions` 单独编译并运行验证（非法容量 → 进程终止）；
+ - `SPSC_SPATE_NO_EXCEPTIONS` 路径以 `-DSPSC_SPATE_NO_EXCEPTIONS -fno-exceptions` 单独编译并运行验证（无法规整的容量 → 进程终止）；
 - 行为断言（`empty`/`available`/`prefetch` 返回值、`peek` 的惰性开窗、`drain` 空窗口仍 `release`、
   `reserve` 覆盖 `reserved_`、`size_approx` 忽略未 flush 与未 release、`~spate` 销毁未消费元素）
   以独立探针程序逐条验证；

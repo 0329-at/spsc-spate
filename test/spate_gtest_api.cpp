@@ -18,7 +18,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <type_traits>
@@ -272,6 +274,20 @@ TEST(Capacity, LargeCapacityAllocates) {
     EXPECT_TRUE(q.push(1));
     q.flush();
     EXPECT_EQ(q.prefetch(), 1u);
+}
+
+// std::bit_ceil 在结果不可表示时是 UB，构造函数必须先拦下无法规整的请求
+// （这里是「需要 2^bits 个槽位」），而不是把 UB 留到分配之前。
+TEST(Capacity, ImpossibleRoundUpIsRejected) {
+    constexpr auto max = std::numeric_limits<std::size_t>::max();
+    bool rejected = false;
+    try {
+        spsc::spate<int> q(max);
+        (void)q;
+    } catch (const std::length_error&) {
+        rejected = true;
+    }
+    EXPECT_TRUE(rejected);
 }
 
 // ==========================================================================
@@ -1654,4 +1670,3 @@ TEST(Threaded, DrainSideConsumer) {
     EXPECT_EQ(consumed.load(), kTotal);
     EXPECT_EQ(mismatches.load(), 0u);
 }
-

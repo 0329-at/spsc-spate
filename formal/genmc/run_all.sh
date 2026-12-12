@@ -58,11 +58,11 @@ run "I6a inv6 C2R2B1 sync" -DCAP=2 -DROUNDS=2 -DBATCH=1 sc_inv6_sync.cpp
 run "I6b inv6 C4R2B1 sync" -DCAP=4 -DROUNDS=2 -DBATCH=1 sc_inv6_sync.cpp
 
 echo "===== NEGATIVE CONTROL (must FAIL) =====" | tee -a "$LOG"
-run "B1 relaxed-flush C2R2B1" -DCAP=2 -DROUNDS=2 -DBATCH=1 -DYR_BUG_RELAXED_FLUSH sp_driver.cpp
-run "B2 no-flush C2R2B1"      -DCAP=2 -DROUNDS=2 -DBATCH=1 -DYR_BUG_NOFLUSH sc_inv5_noloss.cpp
-run "B3 relaxed-prefetch C2R2B1" -DCAP=2 -DROUNDS=2 -DBATCH=1 -DYR_BUG_RELAXED_PREFETCH sp_driver.cpp
-run "B4 relaxed-refill C2R4B1"   -DCAP=2 -DROUNDS=4 -DBATCH=1 -DYR_BUG_RELAXED_REFILL sp_driver.cpp
-run "B5 relaxed-refill C4R4B2"   -DCAP=4 -DROUNDS=4 -DBATCH=2 -DYR_BUG_RELAXED_REFILL sp_driver.cpp
-run "B6 relaxed-flush C2R4B1"    -DCAP=2 -DROUNDS=4 -DBATCH=1 -DYR_BUG_RELAXED_FLUSH sp_driver.cpp
+run "B1 relaxed-flush C2R2B1" -DCAP=2 -DROUNDS=2 -DBATCH=1 -DSPATE_BUG_RELAXED_FLUSH sp_driver.cpp
+run "B2 no-flush C2R2B1"      -DCAP=2 -DROUNDS=2 -DBATCH=1 -DSPATE_BUG_NOFLUSH sc_inv5_noloss.cpp
+run "B3 relaxed-prefetch C2R2B1" -DCAP=2 -DROUNDS=2 -DBATCH=1 -DSPATE_BUG_RELAXED_PREFETCH sp_driver.cpp
+run "B4 relaxed-refill C2R4B1"   -DCAP=2 -DROUNDS=4 -DBATCH=1 -DSPATE_BUG_RELAXED_REFILL sp_driver.cpp
+run "B5 relaxed-refill C4R4B2"   -DCAP=4 -DROUNDS=4 -DBATCH=2 -DSPATE_BUG_RELAXED_REFILL sp_driver.cpp
+run "B6 relaxed-flush C2R4B1"    -DCAP=2 -DROUNDS=4 -DBATCH=1 -DSPATE_BUG_RELAXED_FLUSH sp_driver.cpp
 
 echo "===== DONE =====" | tee -a "$LOG"

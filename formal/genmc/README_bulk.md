@@ -1,14 +1,12 @@
 ﻿# spate 批量路径与零拷贝路径的 GenMC 验证（扩展）
 
-这份记录补上 `README.md` 里明确标注的建模缺口：**`write/read/drain` 与
-`reserve/commit/peek/advance` 未单独建模**。
+本文覆盖 `README.md` 中标注为未建模的其余路径：**`write/read/drain` 与
+`reserve/commit/peek/advance`**。
 
-## 为什么值得补
+## 为什么单独立模型
 
-批量搬运是唯一需要处理**环形回绕**的代码。历史上真正的 bug 就出在这里
-（`memcpy` 没按缓冲区末尾截断，单元素路径不受影响、冒烟与双线程测试都没
-抓到，只有随机化差分才暴露）。原来的 GenMC 模型只覆盖单元素 push/pop，
-结构上不可能发现这类问题。
+批量搬运是唯一需要处理**环形回绕**的代码：单元素模型
+结构上覆盖不到回绕索引，也覆盖不到「返回区间不跨缓冲区末尾」这条约束。
 
 ## 模型要点
 
@@ -31,11 +29,11 @@
 | 4 | 2 | 3 | 310 | No errors |
 | 4 | 3 | 2 | 5555 | No errors |
 
-合计 **7,597 个完整执行**，无断言失败、无数据竞争。
+合计 **7,397 个完整执行**，无断言失败、无数据竞争。
 
-## 反例工程（证明模型有检出能力）
+## 阴性对照：不截断必须被检出
 
-注入 `-DYRB_BUG_NO_TRUNCATE`：让 `reserve()/peek()` 不按缓冲区末尾截断。
+注入 `-DSPATE_BUG_NO_TRUNCATE`：让 `reserve()/peek()` 不按缓冲区末尾截断。
 
 ```
 Error: Non-atomic race!
@@ -44,9 +42,9 @@ Error: Non-atomic race!
 这直接证明「零拷贝返回区间必须截断到缓冲区末尾」不是可省略的优化，而是
 正确性前提。
 
-## 由此得到的实现改动
+## 与实现对应的断言
 
-GenMC 模型里的规格断言有两条在实现中没有对应检查，已补上（debug 期生效，
+模型里的规格断言有两条在实现中同样以 `assert` 形式存在（debug 期生效，
 `NDEBUG` 下无开销）：
 
 - `commit(k)`：`assert(k <= plimit_ - pcursor_)` —— 不得越过 reserved window
@@ -63,12 +61,12 @@ docker exec genmc sh -c 'cd /root/work/bulk && \
 
 ```sh
 docker exec genmc sh -c 'cd /root/work/bulk && \
-  genmc --v2 -- -DCAP=4 -DROUNDS=2 -DBATCH=3 -DYRB_BUG_NO_TRUNCATE sp_bulk_driver.cpp'
+  genmc --v2 -- -DCAP=4 -DROUNDS=2 -DBATCH=3 -DSPATE_BUG_NO_TRUNCATE sp_bulk_driver.cpp'
 ```
 
 ## 仍未覆盖的部分
 
 - `fill()` / `drain()` 是 `write+flush` / `prefetch+read+release` 的复合，
-  模型里已使用但未单独做反例（它们的正确性完全由组成操作保证）。
+  模型里已使用但未单独做阴性对照（它们的正确性完全由组成操作保证）。
 - 非平凡类型（构造/析构）不在模型范围内，由 `test/spate_gtest_api.cpp` 的
   生命周期用例覆盖。

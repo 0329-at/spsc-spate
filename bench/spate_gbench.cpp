@@ -134,7 +134,7 @@ int first_bit(DWORD_PTR mask) {
     return 0;
 }
 
-// 与 bench/compare_matrix.cpp、bench/compare_dimensions.cpp 相同的选核策略：
+// 与 bench/compare_dimensions.cpp 相同的选核策略：
 // 优先最高能效等级（混合架构的 P 核），主线程用第一个核，两个工作线程用另外两个核。
 void init_cores() {
     DWORD len = 0;
@@ -980,4 +980,3 @@ GB_STAB("rigtorp-emu", ad_rigtorp<u64>);
 GB_STAB("moodycamel-emu", ad_moodycamel<u64>);
 
 }  // namespace
-

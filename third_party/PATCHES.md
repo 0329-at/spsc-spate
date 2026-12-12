@@ -1,8 +1,21 @@
-# third_party 补丁说明
+﻿# third_party 说明
 
-这里的代码都是从上游仓库**原样 vendored**，只有一处必要改动：
+这里只保留对比基准（`bench/spate_gbench.cpp`、`bench/compare_dimensions.cpp`）实际 `#include`
+的三个上游库及其许可证/README。上游的构建脚本、单元测试、基准程序和 CI 配置不在本仓库，
+本仓库也不编译它们。
 
-## shuraih775/LFQueue (`LFQueue-master/include/lockfree/ring.hpp`)
+| 目录 | 保留的文件 | 上游许可证 | 被谁 include |
+| --- | --- | --- | --- |
+| `SPSCQueue-master/` | `include/rigtorp/SPSCQueue.h`、`LICENSE`、`README.md` | `LICENSE`（MIT） | `<rigtorp/SPSCQueue.h>` |
+| `readerwriterqueue-master/` | `readerwriterqueue.h`、`atomicops.h`、`LICENSE.md`、`README.md` | `LICENSE.md`（Simplified BSD） | `<readerwriterqueue.h>` |
+| `LFQueue-master/` | `include/ring.hpp` | 上游仓库未附许可证文件 | `<ring.hpp>` |
+
+`LFQueue` 只用于基准对手，且上游未声明许可证——如果这份仓库要正式发布，建议换成有明确许可证的
+替代实现，或向作者确认授权。
+
+除了下面这一处必要改动，保留下来的代码与上游完全一致：
+
+## shuraih775/LFQueue (`LFQueue-master/include/ring.hpp`)
 
 **问题**：MinGW-w64 的 libstdc++ 没有提供 `std::aligned_alloc`（这是 C11 的 C 接口，
 MinGW 的 CRT 只给了 `_aligned_malloc` / `_aligned_free`），原文件 4 处
@@ -36,15 +49,7 @@ inline void lf_free(void* p) noexcept {
 ```
 
 然后把 `std::aligned_alloc(` → `lockfree::detail::lf_alloc(`、`std::free(buffer_)` →
-`lockfree::detail::lf_free(buffer_)`。**注意**：替换时不要让 shim 自己的函数体被替换
-（第一次做的时候用全局字符串替换，把 shim 内部的 `std::aligned_alloc` 也换成了 `lf_alloc`，
-变成了自递归，编译期才报错）。
+`lockfree::detail::lf_free(buffer_)`。**注意**：替换时不要把 shim 自身的 `std::aligned_alloc` 也换掉，否则会自递归而编译失败。
 
-其余三个库（rigtorp/SPSCQueue、moodycamel/ReaderWriterQueue、folly ProducerConsumerQueue）在本机
-GCC 16.2 + MinGW 上**零改动**即可编译。
-
-## disruptor-cpp (`disruptor-cpp-main/`)
-
-只解压未接入基准：它的 `CMakeLists.txt` 需要 C++20 且带 `-pthread`，接入成本和收益比不合适；
-其设计要点已写进 `DESIGN.md` §17/§18（`Sequence` 用 128B 对齐、`RingBuffer::next()/publish()`
-的序列屏障形态与我们的 `reserve()/publish()` 一一对应）。
+其余两个库（rigtorp/SPSCQueue、moodycamel/ReaderWriterQueue）在 Linux 与 MinGW 上
+**零改动**即可编译。

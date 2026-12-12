@@ -1,11 +1,13 @@
 # 构建产物
 /build/
+/dist/
 .xmake/
 
-# 编辑器 / 工具缓存
+# 编辑器 / 工具缓存（compile_commands.json 由 xmake 生成，不入库）
 .clice/
 .memsearch/
 .ccls-cache/
+.vs/
 compile_commands.json
 
 # 编译中间件
@@ -19,5 +21,4 @@ compile_commands.json
 /bench_opt*/
 _smoke/
 /_smoke/
-# 转换 SHA-256 前的 SHA-1 仓库备份
-/.git.sha1-backup/
+

@@ -1,14 +1,14 @@
 ﻿# GenMC 对 `spsc::spate` 三游标批量协议的形式化验证
 
-对象：`E:\fast_ring_buffer\include\spsc\spate.hpp` 的 push / flush / prefetch / pop / release
+对象：[`include/spsc/spate.hpp`](../../include/spsc/spate.hpp) 的 push / flush / prefetch / pop / release
 （ZeroMQ ypipe 风格的批量化发布协议）。
 
 **结论：在本报告给出的全部小模型上，三游标协议对 6 条不变量均被 GenMC 穷举通过
-（`No errors were detected`，无断言失败、无数据竞争）；4 类故意破坏的变体全部被检出。**
+（`No errors were detected`，无断言失败、无数据竞争）；注入的 7 个缺陷变体全部被检出。**
 
 ## 1. 协议与建模边界
 
-### 1.1 从 342 行头文件中提取的协议
+### 1.1 协议状态与角色（与实现一一对应）
 
 | 状态 | 归属 | 语义 |
 | --- | --- | --- |
@@ -21,18 +21,18 @@
 ```text
 push()      : if (pcursor_ == plimit_ && !refill()) return false;
               buf_[pcursor_ & mask] = v; ++pcursor_;        // 0 个原子操作
-refill()    : head = head_.load(acquire);                      // spate.hpp:287
+refill()    : head = head_.load(acquire);
               if (pcursor_ - head >= cap) return false;        // 环满
               plimit_ = head + cap;
-flush()     : tail_.store(pcursor_, release);                  // spate.hpp:190
-prefetch()  : cwindow_ = tail_.load(acquire);                  // spate.hpp:207
+flush()     : tail_.store(pcursor_, release);
+prefetch()  : cwindow_ = tail_.load(acquire);
 pop()       : if (ccursor_ == cwindow_) return false;
               out = buf_[ccursor_ & mask]; ++ccursor_;         // 0 个原子操作
-release()   : head_.store(ccursor_, release);                  // spate.hpp:254
+release()   : head_.store(ccursor_, release);
 ```
 
 模型文件 [`spate_model.hpp`](./spate_model.hpp) 逐条复刻上述语义与内存序，
-注释里标注了对应的 `spate.hpp` 行号。
+注释里标注了对应的方法名。
 
 ### 1.2 刻意未建模的部分（与 6 条不变量正交）
 
@@ -76,7 +76,7 @@ RC11 是默认模型，`--bound` 在该模型下不适用，因此小模型直�
 ## 3. 用例矩阵与结果
 
 所有命令均在 `/root/work/spate` 下执行，源码均在该目录。
-完整原始输出：[`logs/all.log`](./logs/all.log)（1310 行）。
+原始输出由第 7 节的 `run_all.sh` 生成，写入容器内的 `logs/all.log`。
 
 ### 3.1 主驱动：CAP × ROUNDS × BATCH（有界非自旋）
 
@@ -119,18 +119,18 @@ RC11 是默认模型，`--bound` 在该模型下不适用，因此小模型直�
 | 6 无数据竞争 + 配对 | I6a | `-DCAP=2 -DROUNDS=2 -DBATCH=1 sc_inv6_sync.cpp` | 1140 | No errors |
 | 6 无数据竞争 + 配对 | I6b | `-DCAP=4 -DROUNDS=2 -DBATCH=1 sc_inv6_sync.cpp` | 7140 | No errors |
 
-### 3.4 反例工程（必须被检出）
+### 3.4 阴性对照：注入缺陷必须被检出
 
 四个宏开关在 [`spate_model.hpp`](./spate_model.hpp) 里只改内存序，不改算法：
 
 | 用例 | 破坏点 | 命令行 | 检出 | 执行数 |
 | --- | --- | --- | --- | --- |
-| B1 | `flush()` 改 `relaxed` | `-DYR_BUG_RELAXED_FLUSH -DCAP=2 -DROUNDS=2 -DBATCH=1 sp_driver.cpp` | **Non-atomic race** | 1 |
-| B2 | `flush()` 整个删掉 | `-DYR_BUG_NOFLUSH -DCAP=2 -DROUNDS=2 -DBATCH=1 sc_inv5_noloss.cpp` | **Assertion violation** | — |
-| B3 | `prefetch()` 改 `relaxed` | `-DYR_BUG_RELAXED_PREFETCH -DCAP=2 -DROUNDS=2 -DBATCH=1 sp_driver.cpp` | **Non-atomic race** | 1 |
-| B4 | `refill()` 改 `relaxed` | `-DYR_BUG_RELAXED_REFILL -DCAP=2 -DROUNDS=4 -DBATCH=1 sp_driver.cpp` | **Non-atomic race** | 23 |
-| B5 | `refill()` 改 `relaxed` | `-DYR_BUG_RELAXED_REFILL -DCAP=4 -DROUNDS=4 -DBATCH=2 sp_driver.cpp` | **Non-atomic race** | 23 |
-| B6 | `flush()` 改 `relaxed` | `-DYR_BUG_RELAXED_FLUSH -DCAP=2 -DROUNDS=4 -DBATCH=1 sp_driver.cpp` | **Non-atomic race** | 1 |
+| B1 | `flush()` 改 `relaxed` | `-DSPATE_BUG_RELAXED_FLUSH -DCAP=2 -DROUNDS=2 -DBATCH=1 sp_driver.cpp` | **Non-atomic race** | 1 |
+| B2 | `flush()` 整个删掉 | `-DSPATE_BUG_NOFLUSH -DCAP=2 -DROUNDS=2 -DBATCH=1 sc_inv5_noloss.cpp` | **Assertion violation** | — |
+| B3 | `prefetch()` 改 `relaxed` | `-DSPATE_BUG_RELAXED_PREFETCH -DCAP=2 -DROUNDS=2 -DBATCH=1 sp_driver.cpp` | **Non-atomic race** | 1 |
+| B4 | `refill()` 改 `relaxed` | `-DSPATE_BUG_RELAXED_REFILL -DCAP=2 -DROUNDS=4 -DBATCH=1 sp_driver.cpp` | **Non-atomic race** | 23 |
+| B5 | `refill()` 改 `relaxed` | `-DSPATE_BUG_RELAXED_REFILL -DCAP=4 -DROUNDS=4 -DBATCH=2 sp_driver.cpp` | **Non-atomic race** | 23 |
+| B6 | `flush()` 改 `relaxed` | `-DSPATE_BUG_RELAXED_FLUSH -DCAP=2 -DROUNDS=4 -DBATCH=1 sp_driver.cpp` | **Non-atomic race** | 1 |
 
 ## 4. 反例的原始错误摘要
 
@@ -159,7 +159,7 @@ Event (1, 49) conflicts with event (2, 50) in graph:
 这是**跨轮槽位重用**的竞争：消费者还没 release（`head_` 未前进），生产者的 `refill()`
 用 relaxed 读 `head_`，于是看不到消费者的读/销毁，直接重写了槽 0。
 
-> 重要观察：`-DYR_BUG_RELAXED_REFILL` 在 `CAP=2 ROUNDS=2` 下**不会**被检出
+> 重要观察：`-DSPATE_BUG_RELAXED_REFILL` 在 `CAP=2 ROUNDS=2` 下**不会**被检出
 > （生产者只 push 2 个，第二次 push 走快路径，`refill()` 只被调用一次且此时无竞争）。
 > 必须给到 `ROUNDS >= 4`（或 `CAP=4 ROUNDS=4`）让 `pcursor_` 跨过 `cap` 触发重用，
 > 缺陷才暴露。这说明反例工程必须覆盖跨轮重用路径，否则「空转」。
@@ -266,20 +266,20 @@ GenMC 默认验证有限执行上的安全性，不假设调度公平性：消�
 
 ```powershell
 # 1. 拷贝全部模型/驱动/场景到容器
-docker cp "E:\fast_ring_buffer\verify_genmc\spate\." genmc:/root/work/spate/
+docker cp "formal/genmc/." genmc:/root/work/spate/
 # 2. 跑完整验证集（约 70 秒，主要耗时在 S02 自旋）
 docker exec genmc sh -c "sh /root/work/spate/run_all.sh"
 # 3. 汇总每个用例的结果
 docker exec genmc sh -c "cd /root/work/spate && awk -f parse.awk logs/all.log"
-# 4. 取回完整原始输出
-docker cp genmc:/root/work/spate/logs/all.log "E:\fast_ring_buffer\verify_genmc\spate\logs\all.log"
+# 4. 取回原始输出（仅用于归档，仓库不保留该日志）
+New-Item -ItemType Directory -Force formal/genmc/logs; docker cp genmc:/root/work/spate/logs/all.log "formal/genmc/logs/all.log"
 ```
 
 ## 8. 文件清单
 
 | 文件 | 作用 |
 | --- | --- |
-| `spate_model.hpp` | 三游标协议模型 + 4 个反例宏开关 + 全部规格断言 |
+| `spate_model.hpp` | 三游标协议模型 + 4 个缺陷注入开关 + 全部规格断言 |
 | `sp_driver.cpp` | 有界非自旋主驱动（CAP/ROUNDS/BATCH 参数化） |
 | `sp_spin.cpp` | 自旋加强驱动（有限自旋上限） |
 | `sc_inv1_noflush.cpp` | 不变量 1：未 flush 不可见 |
@@ -288,6 +288,11 @@ docker cp genmc:/root/work/spate/logs/all.log "E:\fast_ring_buffer\verify_genmc\
 | `sc_inv4_reuse.cpp` | 不变量 4：release 后可重用 |
 | `sc_inv5_noloss.cpp` | 不变量 5：无丢失 |
 | `sc_inv6_sync.cpp` | 不变量 6：无竞争 + 配对 |
+| `spate_bulk_model.hpp` | 批量 / 零拷贝路径模型（回绕索引与截断约束） |
+| `sp_bulk_driver.cpp` | 批量 / 零拷贝路径驱动 |
 | `run_all.sh` | 一次性跑完全部 32 个用例 |
 | `parse.awk` | 从原始日志汇总结果表 |
-| `logs/all.log` | 全部用例的原始输出（1310 行） |
+| `summary.awk` | 从原始日志抽取关键行 |
+| `race3.awk` | 抽取竞争报告的上下文 |
+| `README_bulk.md` | 批量 / 零拷贝路径的验证记录 |
+

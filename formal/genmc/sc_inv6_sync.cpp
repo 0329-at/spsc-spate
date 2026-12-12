@@ -9,7 +9,7 @@
 //     因此 pop 内绝不会读到生产者的半写状态（值必须严格递增）。
 //   * head_ 的 release store / acquire load 保证「消费者读 buf_ / destroy 在前、
 //     生产者重写同一槽在后」的 HB，因此第 2 轮起的重写槽位不发生竞争。
-// 反例见 run_all.sh 里的 -DYR_BUG_RELAXED_FLUSH / -DYR_BUG_RELAXED_REFILL。
+// 反例见 run_all.sh 里的 -DSPATE_BUG_RELAXED_FLUSH / -DSPATE_BUG_RELAXED_REFILL。
 //
 // genmc --v2 -- -DCAP=<2|4> -DROUNDS=<2..4> -DBATCH=<1|2> sc_inv6_sync.cpp
 #include "spate_model.hpp"

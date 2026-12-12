@@ -1,5 +1,5 @@
 ﻿// bench/compare_dimensions.cpp
-// 额外维度的 SPSC 交叉对比基准（与 bench/compare_bench.cpp、bench/compare_matrix.cpp 互补）。
+// 额外维度的 SPSC 交叉对比基准（与 bench/spate_gbench.cpp 互补）。
 //
 // 覆盖的新维度：
 //   elemsize        元素大小 1/8/32/64/128 字节：每元素成本与有效带宽 GB/s
@@ -126,8 +126,7 @@ struct core_info {
     BYTE efficiency;
 };
 
-// 与 compare_matrix.cpp 相同的选核策略：优先最高能效等级（混合架构 P 核），
-// 主线程用第一个核，两个工作线程用其余核。
+// 选核策略：优先最高能效等级（混合架构的 P 核），主线程用第一个核，两个工作线程用其余核。
 void init_cores() {
     DWORD len = 0;
     GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &len);
@@ -904,7 +903,7 @@ bulk_result measure_bulk(L& q, std::size_t n, std::size_t batch, int prod_core, 
                     off += got;
                 }
             }
-            // 每块只校验首元素（与 compare_bench.cpp 一致），避免校验成本污染吞吐。
+// 每块只校验首元素，避免校验成本污染吞吐。
             if (!check_value<T>(dst[0], static_cast<u64>(received))) {
                 bad.store(1, std::memory_order_relaxed);
             }

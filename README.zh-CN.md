@@ -1,36 +1,78 @@
 ﻿[简体中文](README.zh-CN.md) | English
 
+[![CI](https://github.com/0329-at/spate/actions/workflows/ci.yml/badge.svg)](https://github.com/0329-at/spate/actions/workflows/ci.yml)
+
 # spsc::spate
 
-吞吐优先的**有界 SPSC 环形队列**：单一对象、单头文件、零依赖、无锁无等待。把 ypipe 风格的
-批量 flush / prefetch 用在固定容量环上，使**跨核同步的成本从 per-element 摊到 per-batch**。
+`spsc::spate<T>` 是**有界单生产者/单消费者环形队列**，为**吞吐**而设计：单一对象、单头文件、零依赖、
+无锁无等待。它以「批量发布、批量归还」的方式工作，使跨核同步的成本**每批只付一次，而不是每个元素付一次**。
+
+它面向数据面流水线——一条线程尽可能快地把数据推过去，另一条尽可能快地把数据取走：行情分发、
+日志与遥测汇总、音视频帧交接、进程间暂存缓冲。它**不是**请求/响应通道：单元素 ping-pong 场景下
+其它 SPSC 队列快 14–19 %，这是刻意的取舍（见 §6）。
 
 ```cpp
-// 示意：省略了 Msg 的定义、批次构造与 consume 的实现
 #include <spsc/spate.hpp>
 
-spsc::spate<Msg> q(4096);   // 一个对象，栈上或堆上都行
+#include <cstdint>
+#include <thread>
 
-// 生产者线程
-for (auto& m : batch) q.push(m);   // 0 次原子操作
-q.flush();                         // 1 次 release store
+int main() {
+    spsc::spate<std::uint64_t> q(1024);   // 一个对象：栈上或堆上都行
 
-// 消费者线程
-if (q.prefetch() > 0) {            // 1 次 acquire load 打开窗口
-    Msg m;
-    while (q.pop(m)) consume(m);   // 0 次原子操作
-    q.release();                   // 1 次 release store
+    std::thread producer([&] {
+        for (std::uint64_t i = 0; i < 1000; ++i) {
+            if (!q.push(i)) break;        // 0 次原子操作；环满时返回 false
+        }
+        q.close();                        // flush 并置位「生产者结束」
+    });
+
+    std::uint64_t received = 0;
+    for (;;) {
+        if (q.prefetch() == 0) {          // 1 次 acquire load 打开窗口
+            if (q.producer_closed()) break;
+            std::this_thread::yield();
+            continue;
+        }
+        std::uint64_t v = 0;
+        while (q.pop(v)) ++received;      // 0 次原子操作
+        q.release();                      // 1 次 release store
+    }
+    producer.join();
+    return received == 1000 ? 0 : 1;
 }
 ```
 
 | 属性 | 值 |
 | --- | --- |
-| 拓扑 | SPSC（严格一读一写） |
-| 容量 | 有界；请求值自动向上取整到最小的 2 的幂（下限 2） |
-| 阻塞语义 | 无：失败即返回 `false` / `0`，不自旋、不阻塞 |
-| 依赖 | **C++23**（`set_languages("cxx23")`）|
-| 文件 | 只有 `include/spsc/spate.hpp` |
-| 所有权 | 无共享所有权：对象必须活得比两个线程久 |
+| 拓扑 | SPSC —— 严格一个生产者线程、一个消费者线程 |
+| 容量 | 有界环；请求值自动向上取整到最小的 2 的幂（下限 2） |
+| 等待 | 无：所有调用立即返回（`false` / `0`），轮询策略由调用方决定 |
+| 原子操作 | 每元素写入 0 次、读取 0 次；每批 1 次 release store + 1 次 acquire load |
+| 拷贝 | 可选：`write`/`read` 拷贝，`reserve`/`commit` + `peek`/`advance` 原地读写 |
+| 语言 | **C++23** |
+| 依赖 | 无；只有 `include/spsc/spate.hpp` 一个头文件 |
+| 元素类型 | 任意 nothrow 移动构造 / nothrow 析构的 `T`；零拷贝还要求 trivially copyable |
+| 生命周期 | 对象必须活得比两个线程久：无共享所有权、无引用计数 |
+| 平台 | x86-64、arm64、ppc64、s390x；GCC、Clang、MSVC |
+
+### 设计目标
+
+| 目标 | 做法 |
+| --- | --- |
+| 摊薄同步成本 | 两端各持私有游标，只在批边界上碰共享原子 |
+| 一次分配、一个对象 | 构造函数里分配一次缓冲区；`spate` 不可拷贝、不可移动 |
+| 无隐藏成本 | 无锁、不自旋、无虚调用、无 `std::function`、无逐元素原子 |
+| 内存行为可预期 | 固定容量，不增长、不重分配；环满即失败，而不是阻塞 |
+
+### 非目标
+
+| 非目标 | 原因 |
+| --- | --- |
+| MPMC、优先级、公平性 | 这是 SPSC 队列；其它线程切分方式是 UB |
+| 满 / 空时阻塞等待 | 所有调用立即返回；等待策略属于调用方 |
+| 无界增长 | 容量在构造时固定 |
+| 运行时多态 | 无虚队列、无 `std::function`：这是逐元素原子数为 0 的前提 |
 
 ---
 
@@ -47,6 +89,8 @@ if (q.prefetch() > 0) {            // 1 次 acquire load 打开窗口
 9. [构建、测试与基准](#9-构建测试与基准)
 10. [数据来源与测量条件](#10-数据来源与测量条件)
 11. [API 一览](#11-api-一览)
+12. [接入方式](#12-接入方式)
+13. [许可证](#13-许可证)
 
 ---
 
@@ -56,6 +100,13 @@ if (q.prefetch() > 0) {            // 1 次 acquire load 打开窗口
 而是追求**吞吐**：一条线程尽量快地把数据推过去，另一条尽量快地把数据取走。
 
 设计的核心决定只有一条：**两端各自维护一个私有游标，只在批边界上碰共享的原子变量。**
+
+由此有两条推论，也是选这个库而不是逐元素发布队列的理由：
+
+| 推论 | 含义 |
+| --- | --- |
+| 吞吐与元素个数无关 | 一批 *n* 个元素与一批 1 个元素的共享内存流量相同 |
+| 元素 ≤ 64 B 时大小几乎免费 | 再大就用零拷贝路径把拷贝整个去掉 |
 
 | 角色 | 方法 | 归属线程 |
 | --- | --- | --- |
@@ -97,8 +148,8 @@ if (q.prefetch() > 0) {            // 1 次 acquire load 打开窗口
 | 128 B | 64 | 15.60 | 21.51 | 1.38× |
 | 128 B | 256 | 25.50 | 29.36 | 1.15× |
 
-> 头文件注释记录的同组实验为 `u64` 1.9×、64 B 1.5×、128 B 1.2×。
-> 量级与方向一致，绝对值随机器变化。
+ > 头文件注释记录的复跑结果为 `u64` 1.9×、64 B 1.5×、128 B 1.2×。
+ > 方向稳定，绝对值随机器与运行变化。
 
 ## 3. 快速开始
 
@@ -154,6 +205,13 @@ int main() {
 }
 ```
 
+这个例子同时是可编译运行的文件：[`examples/quickstart.cpp`](examples/quickstart.cpp)。
+
+```sh
+xmake run spate_quickstart                                                          # 用仓库的构建脚本
+g++ -std=c++23 -O2 -Iinclude examples/quickstart.cpp -o quickstart && ./quickstart   # 不用构建系统
+```
+
 三条顺序要求，写错了就是 UB 或死等：
 
 1. **`close()` 由生产者线程在写完最后一批之后调用**（它内部先 `flush()` 再置位）。
@@ -163,7 +221,9 @@ int main() {
 
 ## 4. 五种使用形态
 
-下面的片段各自独立可编译，假定 `Quote` 是用户自己的消息类型（形如 `struct Quote { std::uint64_t ts; double px; };`）。
+下面的片段都是 [`examples/patterns.cpp`](examples/patterns.cpp) 里的真实函数——那是一个可直接运行的
+程序（`xmake run spate_patterns`）。片段假定 `Quote` 是自定义消息类型
+（形如 `struct Quote { std::uint64_t ts; double px; };`）。
 
 ### 4.1 单元素：`push` / `flush` + `prefetch` / `pop` / `release`
 
@@ -413,7 +473,7 @@ if (q.push(v)) { q.flush(); }       // 只有真的写入了才发布
 
 ## 8. 正确性保证
 
-三层证据，从形式化语义到底层断言。
+两层证据，从形式化语义到行为断言。
 
 ### 8.1 GenMC 形式化验证
 
@@ -426,22 +486,19 @@ if (q.push(v)) { q.flush(); }       // 只有真的写入了才发布
 | 6 条不变量专用场景（未 flush 不可见 / 窗口快照 / 无覆盖 / release 后可重用 / 无丢失 / 无竞争） | 12 个场景 | `No errors` |
 | 批量与零拷贝扩展（`write`/`read`/`drain`、`reserve`/`commit`/`peek`/`advance`、回绕索引、不跨末尾） | 6 组，合计 7,397 个执行 | `No errors` |
 
-反例工程证明模型有检出能力——把任一 `release` / `acquire` 改成 `relaxed`、把 `flush()` 删掉、
-或让 `reserve`/`peek` 不按缓冲区末尾截断，GenMC 立刻报 `Non-atomic race` 或断言失败：
+阴性对照说明模型确实有检出能力：把任一 `release` / `acquire` 改成 `relaxed`、把 `flush()` 删掉、
+或让 `reserve`/`peek` 不按缓冲区末尾截断，GenMC 立刻报 `Non-atomic race` 或断言失败，
 7 个注入缺陷全部被检出。
 
-细节与原始日志：
+细节：
 
-- [`formal/genmc/README.md`](formal/genmc/README.md) — 主协议，含六条不变量的纸面证明与 GenMC 证据
-- [`formal/genmc/README_bulk.md`](formal/genmc/README_bulk.md) — 批量/零拷贝扩展，含「回绕截断是正确性前提」的反例
+ - [`formal/genmc/README.md`](formal/genmc/README.md) — 协议模型、六条不变量的纸面证明、用例矩阵与阴性对照
+ - [`formal/genmc/README_bulk.md`](formal/genmc/README_bulk.md) — 批量与零拷贝扩展，含「按缓冲区末尾截断是正确性前提」的论证
 
-这份验证在历史上抓到过的真 bug：批量 `memcpy` 没按缓冲区末尾截断——单元素路径不受影响，
-冒烟测试与双线程压测都没抓到，只有随机化差分与 GenMC 模型暴露了它。
-
-### 8.2 GoogleTest：83 个用例
+### 8.2 GoogleTest：85 个用例
 
 `test/spate_gtest_api.cpp` 按公开 API 分组（Capacity / Visibility / Bounds / Wrap / Bulk /
-ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite、83 个用例，
+ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite、85 个用例，
 其中四类不变量各有用例独立断言：
 
 | 不变量 | 断言方式 |
@@ -451,30 +508,29 @@ ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite
 | I3 `release` 之后生产者才能复用槽位 | `prefetch`/`pop` 本身不归还空间 |
 | I4 未 `flush` 的数据任何时刻都读不到 | 含「已有窗口打开时追加写入」 |
 
-### 8.3 回归测试：400,103 条断言
-
-`test/spate_test.cpp` 是不用断言框架的差分回归：7 组功能用例（容量准入 / flush 可见性 / 满空边界 /
-回绕 / 批量搬运 / 生命周期 / close）+ 零拷贝批量 + 2 个种子的随机化差分（对照 `std::deque`，
-覆盖回绕与部分成功）+ 4 组双线程大流量（batch 1/8/64/1024，最大 200 万元素），输出
-`400103 checks, 0 failures`。
-
 ## 9. 构建、测试与基准
 
 ```sh
-# 构建（三个目标：gtest 用例、回归测试、基准）
-xmake build -y spsc_spate_gtest spsc_spate_test spsc_spate_gbench
+# 安装头文件库（写出 dist/include/spsc/spate.hpp）
+xmake install -o dist
 
-# 83 个 API 正确性用例（0.1 s 量级）
-xmake run spsc_spate_gtest
+# 85 个 API 正确性用例（0.1 s 量级）；`xmake run` 会自动构建
+xmake run spate_gtest
 
-# 400,103 条断言的回归（含双线程压测，同样 0.1 s 量级）
-xmake run spsc_spate_test
+# 七组基准，按需筛选（基准不参与默认构建）
+xmake run spate_gbench --benchmark_filter=Bulk
+xmake run spate_gbench --benchmark_filter='ZC/|Rtt/'
+xmake run spate_gbench --benchmark_filter=Cap
 
-# 七组基准，按需筛选
-xmake run spsc_spate_gbench --benchmark_filter=Bulk
-xmake run spsc_spate_gbench --benchmark_filter='ZC/|Rtt/'
-xmake run spsc_spate_gbench --benchmark_filter=Cap
+# 生成 bench/results_dimensions*.csv 的多维度跨库套件
+xmake run spate_dimensions
+
+# 两个可运行示例
+xmake run spate_quickstart
+xmake run spate_patterns
 ```
+
+`spate_dimensions` 仅限 Windows：它用 `GetLogicalProcessorInformationEx` 选核与绑核。其它 target 与平台无关。
 
 基准的七个角度（每个一个 `BENCHMARK` 组，命名可用 `--benchmark_filter` 前缀筛选）：
 
@@ -488,16 +544,30 @@ xmake run spsc_spate_gbench --benchmark_filter=Cap
 | `Mismatch/` | 生产快、消费慢（消费端注入忙等） | 每元素 0/40/160 参考周期 |
 | `Stability/` | 同配置多窗口方差 | 5 次 repetition |
 
-两个构建细节：
+四个构建细节：
 
 1. **gtest / benchmark 是可选依赖。** `has_package("gtest")` / `has_package("benchmark")` 为假时，
-   `xmake.lua` 会跳过 `spsc_spate_gtest` 与 `spsc_spate_gbench` 两个 target —— 库本身和
-   `spsc_spate_test` 照常构建运行。安装方法：`xmake require gtest benchmark`（需要 MSVC，
-   或为你的工具链准备系统级 gtest/benchmark）。
-2. 基准的公平性约定写在 `bench/spate_gbench.cpp` 文件头：两端线程跨 iteration 复用、
+   `xmake.lua` 会跳过 `spate_gtest` 与 `spate_gbench` 两个 target —— 库本身与
+   `spate_dimensions`（不依赖任何第三方头文件）照常构建。安装方法：`xmake require gtest benchmark`，
+   或为你的工具链准备系统级 gtest/benchmark。
+2. **只有头文件会被安装。** 测试与基准二进制都设置了 `set_default(false)`：只有显式点名（或
+   `xmake run` 按需）时才构建，且不会进入 `xmake install` 的安装产物。
+3. 若 xmake 无法自动探测工具链（例如 MinGW 不在 `PATH` 上），显式配置一个：
+   `xmake f --toolchain=mingw --mingw=<mingw-root>`。
+4. 基准的公平性约定写在 `bench/spate_gbench.cpp` 文件头：两端线程跨 iteration 复用、
    窗口边界用 `release`/`acquire` 的 gen 计数器握手（不计线程创建开销）、三线程绑三个
    不同物理核、每个 benchmark 先跑一次 4096 元素的校验窗口（`verify_errors` 计数器）。
    没有批量 API 的对手用逐元素循环模拟批量并标注 `-emu`。
+
+### 平台与编译器支持
+
+| 项 | 说明 |
+| --- | --- |
+| 编译器 | C++23 模式下的 GCC、Clang、MSVC（头文件用到 `std::bit_ceil`、`std::assume_aligned`、`requires` 子句与 `std::construct_at`） |
+| 架构 | x86-64 / arm64 / ppc64 为 128 B 分离，s390x 为 256 B，其余 64 B；可用 `-DSPSC_SPATE_SEPARATION=<字节数>` 覆盖 |
+| 异常 | 默认开启；`-DSPSC_SPATE_NO_EXCEPTIONS`（或 `xmake f --no_exceptions=y`）把唯一的 `throw` 换成 `std::abort()`，因此也能在 `-fno-exceptions` 下编译 |
+| 冷路径 | `refill()` 为 `noinline`；可在包含头文件前用 `-DSPSC_SPATE_NOINLINE=<属性>` 覆盖 |
+| 对齐 | 缓冲区按 `max(alignof(T), 64)` 对齐分配；对象本身为 `alignas(SPSC_SPATE_SEPARATION)` |
 
 ## 10. 数据来源与测量条件
 
@@ -507,13 +577,13 @@ xmake run spsc_spate_gbench --benchmark_filter=Cap
 | --- | --- |
 | 0.17 ns / 3.9 ns 成本分解、`+35%`（37→55 ns）、`cap=256` 2.6–4.4 ns、`cap=4096` ~0.6 ns、零拷贝 1.9×/1.5×/1.2× | `include/spsc/spate.hpp` 头部注释记录的实测 |
 | 5.3 / 5.4 / 2 节所有表格（Bulk、Cap、ZC、Rtt） | `bench/spate_gbench.cpp`（命令见下），`manual_time`，每组 `min_time=0.15 s`，取 gbench 上报的 `ns_per_elem` / `ns_per_rtt` |
-| 历史交叉校验（量级一致、绝对值不同） | `bench/results_dimensions.csv`、`bench/results_dimensions.csv`（`bench/compare_dimensions.cpp` 的多维度套件，4 轮中位数） |
+| 全部表格在多维度套件上的交叉校验 | `bench/results_dimensions.csv`（4 轮中位数）与 `bench/results_dimensions_raw.csv`（逐轮原始值），均来自 `bench/compare_dimensions.cpp` |
 | GenMC 执行数 | `formal/genmc/README.md`、`README_bulk.md` 的用例矩阵 |
-| 84 用例 / 400,103 断言 | `xmake run spsc_spate_gtest`、`xmake run spsc_spate_test` 的实际输出 |
+| 85 用例 / 11 个 suite | `xmake run spate_gtest` 的实际输出（`85 tests from 11 test suites ran`、`[  PASSED  ] 85 tests`） |
 
 ```sh
-xmake run spsc_spate_gbench --benchmark_filter='Bulk/|Cap/'
-xmake run spsc_spate_gbench --benchmark_filter='Rtt/|ZC/'
+xmake run spate_gbench --benchmark_filter='Bulk/|Cap/'
+xmake run spate_gbench --benchmark_filter='Rtt/|ZC/'
 ```
 
 读数注意：同一配置多次运行的离散度不小（`Stability/` 组就是用来量化它的）。**看趋势、看数量级、
@@ -562,15 +632,60 @@ xmake run spsc_spate_gbench --benchmark_filter='Rtt/|ZC/'
 
 ---
 
+## 12. 接入方式
+
+`spsc::spate` 只有一个头文件、没有依赖，不需要链接任何东西。
+
+### 直接拷贝头文件
+
+把 `include/spsc/spate.hpp` 放到头文件搜索路径里，用 C++23 编译：
+
+```sh
+g++ -std=c++23 -O2 -Iinclude main.cpp -o app
+```
+
+### CMake
+
+把头文件 vendor 到 `third_party/spate/include`，用 `INTERFACE` target 暴露：
+
+```cmake
+add_library(spate INTERFACE)
+target_include_directories(spate INTERFACE third_party/spate/include)
+target_compile_features(spate INTERFACE cxx_std_23)
+target_link_libraries(app PRIVATE spate)
+```
+
+### xmake
+
+```lua
+add_includedirs("third_party/spate/include")   -- 或者 `xmake install -o dist` 之后的 dist/include
+```
+
+### 安装
+
+```sh
+xmake install -o dist      # 写出 dist/include/spsc/spate.hpp
+```
+
+**要求**：C++23（`std::bit_ceil`、`std::assume_aligned`、`requires` 子句、`std::construct_at`）。
+测试需要 GoogleTest、基准需要 Google Benchmark，两者都可选，库本身不依赖它们。
+
+## 13. 许可证
+
+MIT，见 [LICENSE](LICENSE)。
+
+基准链接了 `third_party/` 下 vendored 的第三方队列；它们的许可证随目录保留，
+[`third_party/PATCHES.md`](third_party/PATCHES.md) 记录了对其做的唯一一处改动。
+
 ## 附：与其它 SPSC 队列的关系
 
-与本文基准里的对手相比：
+基准里比较的三个常用 SPSC 队列：
 
 | 库 | 发布策略 | 批量 API | 与本库的关系 |
 | --- | --- | --- | --- |
 | `rigtorp/SPSCQueue` | 逐元素即时发布 | 无 | 单元素延迟更好（210.7 vs 250.6 ns/往返），批量场景吃亏 |
 | `moodycamel/ReaderWriterQueue` | 逐元素即时发布（无锁但带自旋） | 无 | 同上；`batch=1` 时明显更快（12.9 vs 46.5 ns/元素） |
-| `LFQueue SPSCQueue` | 逐元素即时发布 | 无 | 往返 315.5 ns；其批量版本更差（436.1 ns，本轮最慢） |
+| `LFQueue SPSCQueue` | 逐元素即时发布 | 无 | 往返 315.5 ns；其批量版本更慢（436.1 ns，这里最慢） |
 | `LFQueue SPSCQueueBatch` | 真批量（`publish_batch`） | 有 | 唯一「同频发布」的对手，`batch in {256, 512}` 上与本库互有胜负 |
 
 **结论**：批量能力不是本库独有的，本库的取舍是**把它做成唯一的用法**——没有逐元素发布
