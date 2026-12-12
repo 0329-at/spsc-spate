@@ -116,19 +116,19 @@
 
 namespace spsc {
 
-using ysize_type = std::size_t;
+using spate_size_type = std::size_t;
 
 // 把请求容量向上取整到最小的 2 的幂，且不小于 2。
 //
 // 用 std::bit_ceil 而不是手写循环：GCC/Clang/MSVC 都把它编译成一条
 // lzcnt/bsr 指令（O(1)），没有分支。0 与 1 都规整到 2 —— 容量 1 无法区分
 // 「空」和「满」，所以下面不再需要单独拒绝它。
-[[nodiscard]] constexpr ysize_type spate_round_up(ysize_type n) noexcept {
-    return n < 2 ? ysize_type{2} : std::bit_ceil(n);
+[[nodiscard]] constexpr spate_size_type spate_round_up(spate_size_type n) noexcept {
+    return n < 2 ? spate_size_type{2} : std::bit_ceil(n);
 }
 
 // 判断一个值是否已经是合法的（已规整的）容量：>= 2 且是 2 的幂。
-[[nodiscard]] constexpr bool spate_valid_capacity(ysize_type n) noexcept {
+[[nodiscard]] constexpr bool spate_valid_capacity(spate_size_type n) noexcept {
     return n >= 2 && (n & (n - 1)) == 0;
 }
 
@@ -142,7 +142,7 @@ class alignas(SPSC_SPATE_SEPARATION) spate {
 
 public:
     using value_type = T;
-    using size_type = ysize_type;
+    using size_type = spate_size_type;
 
     // 请求容量会被向上取整到最小的 2 的幂（且 >= 2）。
     // 想确认实际容量请用 capacity()。
@@ -401,7 +401,7 @@ private:
     static constexpr unsigned kConsumerClosed = 1u << 1;
 
     // 缓冲区按其元素类型的真实对齐要求分配，下限 64B（缓存行）。
-    static constexpr ysize_type buf_alignment =
+    static constexpr spate_size_type buf_alignment =
         alignof(T) > 64 ? alignof(T) : 64;
 
     // 冷路径：窗口耗尽时重新读取消费者位置，重算可写上界。

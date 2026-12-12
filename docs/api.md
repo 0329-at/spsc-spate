@@ -1,11 +1,13 @@
-﻿# `spsc::spate<T>` API 参考
+﻿**语言**：本文档目前只有简体中文版，英文版暂未提供（an English version is not available yet）。
+
+# `spsc::spate<T>` API 参考
 
 | 项 | 值 |
 | --- | --- |
 | 头文件 | [`include/spsc/spate.hpp`](../include/spsc/spate.hpp) |
 | 命名空间 | `spsc` |
 | 语言标准 | **C++23**（`std::bit_ceil`、`std::assume_aligned`、`requires`、`std::construct_at`） |
-| 形式化验证记录 | [`verify_genmc/spate/README.md`](../verify_genmc/spate/README.md)、[`verify_genmc/spate/README_bulk.md`](../verify_genmc/spate/README_bulk.md) |
+| 形式化验证记录 | [`formal/genmc/README.md`](../formal/genmc/README.md)、[`formal/genmc/README_bulk.md`](../formal/genmc/README_bulk.md) |
 | 行为测试 | [`test/spate_gtest_api.cpp`](../test/spate_gtest_api.cpp)（83 个用例） |
 
 `spsc::spate<T>` 是一个**吞吐优先**的有界单生产者/单消费者（SPSC）环形队列，以单一对象
@@ -66,7 +68,7 @@ q.flush()        1 release store         q.release()    1 release store
 | 生产者（仅生产线程） | `push`（两次重载）、`write`、`fill`、`reserve`、`commit`、`flush`、`close`、`pending` |
 | 消费者（仅消费线程） | `prefetch`、`pop`、`read`、`drain`、`peek`、`advance`、`release`、`close_from_consumer` |
 | 查询 | `capacity`、`empty`、`available`、`producer_closed`、`consumer_closed`、`size_approx` |
-| 自由符号 | `spate_valid_capacity`、`spsc::ysize_type`、`spate<T>::value_type`、`spate<T>::size_type` |
+| 自由符号 | `spate_valid_capacity`、`spsc::spate_size_type`、`spate<T>::value_type`、`spate<T>::size_type` |
 
 三条最短的正确用法（三条等价式，全文反复引用）：
 
@@ -238,7 +240,7 @@ acquire，因此一端 `close*()` 之后另一端**一定**能读到该位，并
 
 ### 3.5 GenMC 反例证据
 
-上面每一条「必须 release / 必须 acquire」的论断都有对应的破坏实验（`verify_genmc/spate/README.md`
+上面每一条「必须 release / 必须 acquire」的论断都有对应的破坏实验（`formal/genmc/README.md`
 第 4 节）。把任一内存序改弱，GenMC 立刻在 `buf_` 上报 `Non-atomic race`：
 
 | 破坏 | 做法 | GenMC 结果 |
@@ -315,22 +317,22 @@ B4/B5 的检出条件值得记一笔：`CAP=2 ROUNDS=2` **检不出来**（`refi
 
 ## 6. 类型与常量
 
-### 6.1 `spsc::ysize_type`
+### 6.1 `spsc::spate_size_type`
 
 ```cpp
-namespace spsc { using ysize_type = std::size_t; }
+namespace spsc { using spate_size_type = std::size_t; }
 ```
 
 命名空间级别名，所有游标与容量的类型。它不是模板参数，也不可替换：容量上限就是 `size_t` 的表示范围。
 
 ### 6.2 `spate_round_up`
 
-#### `spate_round_up(ysize_type n)`
+#### `spate_round_up(spate_size_type n)`
 
 **原型**
 
 ```cpp
-[[nodiscard]] constexpr ysize_type spate_round_up(ysize_type n) noexcept;
+[[nodiscard]] constexpr spate_size_type spate_round_up(spate_size_type n) noexcept;
 ```
 
 **效果**：把任意请求容量向上取整到**最小的 2 的幂**，且结果不小于 2。
@@ -342,7 +344,7 @@ namespace spsc { using ysize_type = std::size_t; }
 
 **参数**：`n` —— 请求的容量（元素个数），任何 `size_t` 值都可传入。
 
-**返回值**：`ysize_type`。最小的、`>= 2` 的、不小于 `n` 的 2 的幂。
+**返回值**：`spate_size_type`。最小的、`>= 2` 的、不小于 `n` 的 2 的幂。
 
 **内存序**：不适用（纯计算）。
 
@@ -368,12 +370,12 @@ void demo_round_up() {
 
 ### 6.3 `spate_valid_capacity`
 
-#### `spate_valid_capacity(ysize_type n)`
+#### `spate_valid_capacity(spate_size_type n)`
 
 **原型**
 
 ```cpp
-[[nodiscard]] constexpr bool spate_valid_capacity(ysize_type n) noexcept;
+[[nodiscard]] constexpr bool spate_valid_capacity(spate_size_type n) noexcept;
 ```
 
 **效果**：判断 `n` 是否**已经**是一个规整好的容量：`n >= 2` 且是 2 的幂。
@@ -428,7 +430,7 @@ class alignas(SPSC_SPATE_SEPARATION) spate {
 
 public:
     using value_type = T;
-    using size_type  = ysize_type;   // == std::size_t
+    using size_type  = spate_size_type;   // == std::size_t
 
     explicit spate(size_type capacity);
 
@@ -1753,8 +1755,8 @@ void demo_size_approx() {
 ## 11. 与 GenMC 验证的对应关系
 
 本节把文档里的每条语义映射到已被机器穷举验证的不变量。验证细节与原始日志见
-[`verify_genmc/spate/README.md`](../verify_genmc/spate/README.md) 与
-[`verify_genmc/spate/README_bulk.md`](../verify_genmc/spate/README_bulk.md)。
+[`formal/genmc/README.md`](../formal/genmc/README.md) 与
+[`formal/genmc/README_bulk.md`](../formal/genmc/README_bulk.md)。
 
 ### 11.1 单元素与批量协议（`README.md`，6 条不变量）
 
@@ -1786,9 +1788,9 @@ void demo_size_approx() {
 | 多次 `reserve` 覆盖 `reserved_`、`commit`/`advance` 的断言边界 | 本文档的行为探针 + 代码断言本身 | 属于单线程内部不变式，不需要并发模型 |
 | 真实吞吐与批次成本 | `bench/`（头文件注释里的实测数字） | 性能属性不在内存模型范围内 |
 
-> **编号提醒**：`test/spate_gtest_api.cpp` 文件头的 I1–I4 与 `verify_genmc/spate/README.md` 的 I1–I6
+> **编号提醒**：`test/spate_gtest_api.cpp` 文件头的 I1–I4 与 `formal/genmc/README.md` 的 I1–I6
 > 不是同一套编号。对应关系：测试的 I1 = 本文 I1；I2 = I2；I3 = 本文 I4（release 后可复用）；
-> I4 = 本文 I1 的一个特例（窗口已开时的追加写入仍不可见）。本文一律采用 `verify_genmc` 的编号。
+> I4 = 本文 I1 的一个特例（窗口已开时的追加写入仍不可见）。本文一律采用 `formal/genmc` 的编号。
 
 ---
 

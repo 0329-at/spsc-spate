@@ -1,110 +1,119 @@
-﻿# spsc::spate
+﻿[简体中文](README.zh-CN.md) | English
 
-吞吐优先的**有界 SPSC 环形队列**：单一对象、单头文件、零依赖、无锁无等待。把 ypipe 风格的
-批量 flush / prefetch 用在固定容量环上，使**跨核同步的成本从 per-element 摊到 per-batch**。
+# spsc::spate
+
+A throughput-first **bounded SPSC ring queue**: a single object, a single header, zero dependencies,
+lock-free and wait-free. It applies ypipe-style batch flush / prefetch to a fixed-capacity ring, so that
+**the cost of cross-core synchronization is amortized from per-element to per-batch**.
 
 ```cpp
-// 示意：省略了 Msg 的定义、批次构造与 consume 的实现
+// sketch: Msg's definition, the batch construction and consume() are omitted
 #include <spsc/spate.hpp>
 
-spsc::spate<Msg> q(4096);   // 一个对象，栈上或堆上都行
+spsc::spate<Msg> q(4096);   // one object, on the stack or on the heap
 
-// 生产者线程
-for (auto& m : batch) q.push(m);   // 0 次原子操作
-q.flush();                         // 1 次 release store
+// producer thread
+for (auto& m : batch) q.push(m);   // 0 atomics
+q.flush();                         // 1 release store
 
-// 消费者线程
-if (q.prefetch() > 0) {            // 1 次 acquire load 打开窗口
+// consumer thread
+if (q.prefetch() > 0) {            // 1 acquire load opens the window
     Msg m;
-    while (q.pop(m)) consume(m);   // 0 次原子操作
-    q.release();                   // 1 次 release store
+    while (q.pop(m)) consume(m);   // 0 atomics
+    q.release();                   // 1 release store
 }
 ```
 
-| 属性 | 值 |
+| Property | Value |
 | --- | --- |
-| 拓扑 | SPSC（严格一读一写） |
-| 容量 | 有界；请求值自动向上取整到最小的 2 的幂（下限 2） |
-| 阻塞语义 | 无：失败即返回 `false` / `0`，不自旋、不阻塞 |
-| 依赖 | **C++23**（`set_languages("cxx23")`）|
-| 文件 | 只有 `include/spsc/spate.hpp` |
-| 所有权 | 无共享所有权：对象必须活得比两个线程久 |
+| Topology | SPSC (strictly one reader, one writer) |
+| Capacity | Bounded; the requested value is rounded up to the smallest power of two (minimum 2) |
+| Blocking semantics | None: failure returns `false` / `0`; it neither spins nor blocks |
+| Dependency | **C++23** (`set_languages("cxx23")`) |
+| Files | Only `include/spsc/spate.hpp` |
+| Ownership | No shared ownership: the object must outlive both threads |
 
 ---
 
-## 目录
+## Table of contents
 
-1. [这是什么](#1-这是什么)
-2. [为什么快](#2-为什么快)
-3. [快速开始](#3-快速开始)
-4. [五种使用形态](#4-五种使用形态)
-5. [配置与选型](#5-配置与选型)
-6. [什么时候不要用它](#6-什么时候不要用它)
-7. [已知陷阱](#7-已知陷阱)
-8. [正确性保证](#8-正确性保证)
-9. [构建、测试与基准](#9-构建测试与基准)
-10. [数据来源与测量条件](#10-数据来源与测量条件)
-11. [API 一览](#11-api-一览)
+1. [What is this](#1-what-is-this)
+2. [Why it is fast](#2-why-it-is-fast)
+3. [Quick start](#3-quick-start)
+4. [Five usage forms](#4-five-usage-forms)
+5. [Configuration and sizing](#5-configuration-and-sizing)
+6. [When not to use it](#6-when-not-to-use-it)
+7. [Known pitfalls](#7-known-pitfalls)
+8. [Correctness guarantees](#8-correctness-guarantees)
+9. [Build, test, and benchmarks](#9-build-test-and-benchmarks)
+10. [Data sources and measurement conditions](#10-data-sources-and-measurement-conditions)
+11. [API overview](#11-api-overview)
 
 ---
 
-## 1. 这是什么
+## 1. What is this
 
-`spsc::spate` 是 [yring](https://crates.io/crates/yring)（Rust）设计的 C++ 移植：把 ZeroMQ 的
-ypipe 思路——**批量发布、批量归还**——套在固定容量环上。它不追求单次操作的最低延迟，
-而是追求**吞吐**：一条线程尽量快地把数据推过去，另一条尽量快地把数据取走。
+`spsc::spate` is a C++ port of the design of [yring](https://crates.io/crates/yring) (Rust): it applies
+ZeroMQ's ypipe idea — **publish in batches, return in batches** — to a fixed-capacity ring. It does not
+aim for the lowest latency of a single operation, but for **throughput**: one thread pushes data across
+as fast as it can, the other takes it out as fast as it can.
 
-设计的核心决定只有一条：**两端各自维护一个私有游标，只在批边界上碰共享的原子变量。**
+The design has exactly one core decision: **each end keeps a private cursor, and the two ends touch the
+shared atomic variables only at batch boundaries.**
 
-| 角色 | 方法 | 归属线程 |
+| Role | Methods | Owning thread |
 | --- | --- | --- |
-| 生产者 | `push` / `write` / `fill` / `reserve` / `commit` / `flush` / `close` | 唯一一个生产者线程 |
-| 消费者 | `prefetch` / `pop` / `read` / `drain` / `peek` / `advance` / `release` | 唯一一个消费者线程 |
-| 观测 | `capacity` / `empty` / `available` / `pending` / `size_approx` / `producer_closed` / `consumer_closed` | 任意 |
+| Producer | `push` / `write` / `fill` / `reserve` / `commit` / `flush` / `close` | the single producer thread |
+| Consumer | `prefetch` / `pop` / `read` / `drain` / `peek` / `advance` / `release` | the single consumer thread |
+| Observation | `capacity` / `empty` / `available` / `pending` / `size_approx` / `producer_closed` / `consumer_closed` | any |
 
-同一个对象上，两端用**不同的方法**。除此之外的任何线程切分都是未定义行为（UB）。
+On the same object the two ends use **different methods**. Any other split of work across threads is
+undefined behavior (UB).
 
-## 2. 为什么快
+## 2. Why it is fast
 
-一次队列穿越的代价主体不是负载拷贝，而是**缓存行迁移 + 原子发布的可见性代价**。
-在 `u64` 上测得的成本分解（见 `include/spsc/spate.hpp` 头部注释，i7-4700MQ）：
+The bulk of the cost of one queue traversal is not the payload copy, but **cache-line migration plus the
+visibility cost of atomic publication**. The cost breakdown measured on `u64` (see the header comment of
+`include/spsc/spate.hpp`, i7-4700MQ):
 
-| 成本项 | 单元素耗时 | 占比 |
+| Cost item | Time per element | Share |
 | --- | --- | --- |
-| 负载拷贝（8 字节 `memcpy`） | 0.17 ns | 4% |
-| 同步（release/acquire）+ 缓存行在两核之间迁移 | ≈ 3.73 ns | 96% |
-| 合计 | 3.9 ns | 100% |
+| Payload copy (8-byte `memcpy`) | 0.17 ns | 4% |
+| Synchronization (release/acquire) + the cache line migrating between two cores | ≈ 3.73 ns | 96% |
+| Total | 3.9 ns | 100% |
 
-也就是说，**省掉拷贝无关紧要，省掉每个元素各付一次的同步才关键**。批量化把每批的共享
-内存流量从 `O(n)` 降到 `O(1)`：
+In other words, **saving the copy does not matter much; saving the synchronization that every element
+pays once is what matters**. Batching cuts the shared-memory traffic per batch from `O(n)` down to
+`O(1)`:
 
-| 路径 | 每元素原子操作（生产 / 消费） | 每批原子操作（生产 / 消费） | 共享缓存行被刷新的频率 |
+| Path | Atomics per element (produce / consume) | Atomics per batch (produce / consume) | How often the shared cache line is flushed |
 | --- | --- | --- | --- |
-| 逐元素发布（`push`+`flush` / `prefetch`+`pop`+`release`） | 1 / 2 | — | 每个元素：生产端刷 `tail_`、消费端刷 `head_` |
-| 批量（`write`+`flush` / `prefetch`+`read`+`release`） | 0 / 0 | 1 / 1 | 每批：两端各刷一次 |
-| 零拷贝（`reserve`/`commit`/`flush`，`peek`/`advance`/`release`） | 0 / 0 | 1 / 1 | 每批：两端各刷一次，且**无 memcpy** |
+| Element-at-a-time publication (`push`+`flush` / `prefetch`+`pop`+`release`) | 1 / 2 | — | Every element: the producer flushes `tail_`, the consumer flushes `head_` |
+| Batch (`write`+`flush` / `prefetch`+`read`+`release`) | 0 / 0 | 1 / 1 | Every batch: each end flushes once |
+| Zero-copy (`reserve`/`commit`/`flush`, `peek`/`advance`/`release`) | 0 / 0 | 1 / 1 | Every batch: each end flushes once, and there is **no memcpy** |
 
-第二条推论：**元素越大，零拷贝越值钱**。`write`/`read` 要额外付一次跨核不可见的 `memcpy`，
-而 `reserve`/`peek` 让生产者直接写进环、消费者直接读环。本机实测（`ZC/*`，`ns/元素`）：
+A second corollary: **the larger the element, the more the zero-copy path is worth**. `write`/`read` pay
+an extra `memcpy` that the other core never sees, whereas `reserve`/`peek` let the producer write straight
+into the ring and the consumer read straight from it. Measured on this machine (`ZC/*`, ns/element):
 
-| 元素类型 | batch | 零拷贝 | 拷贝 | 加速 |
+| Element type | batch | Zero-copy | Copy | Speedup |
 | --- | --- | --- | --- | --- |
-| `u64`（8 B） | 64 | 1.18 | 1.61 | 1.37× |
-| `u64`（8 B） | 256 | 0.70 | 1.02 | 1.46× |
+| `u64` (8 B) | 64 | 1.18 | 1.61 | 1.37× |
+| `u64` (8 B) | 256 | 0.70 | 1.02 | 1.46× |
 | 64 B | 64 | 12.05 | 13.99 | 1.16× |
 | 64 B | 256 | 12.40 | 16.62 | 1.34× |
 | 128 B | 64 | 15.60 | 21.51 | 1.38× |
 | 128 B | 256 | 25.50 | 29.36 | 1.15× |
 
-> 头文件注释记录的同组实验（i7-4700MQ）为 `u64` 1.9×、64 B 1.5×、128 B 1.2×。
-> 量级与方向一致，绝对值随机器变化。
+> The same group of experiments recorded in the header comment (i7-4700MQ) gives 1.9× for `u64`, 1.5×
+> for 64 B and 1.2× for 128 B. The magnitude and the direction agree; absolute values vary with the machine.
 
-## 3. 快速开始
+## 3. Quick start
 
-把 `include/` 加进头文件搜索路径，然后编译下面这个文件（`-I include`，C++23）：
+Put `include/` on the header search path, then compile the file below (`-I include`, C++23):
 
 ```cpp
-// quickstart.cpp — 生产 100 万个 u64，消费者只统计数量
+// quickstart.cpp — produce one million u64 values; the consumer only counts them
 #include <spsc/spate.hpp>
 
 #include <algorithm>
@@ -115,7 +124,7 @@ ypipe 思路——**批量发布、批量归还**——套在固定容量环上�
 #include <vector>
 
 int main() {
-    constexpr std::size_t kCap = 4096;    // 自动规整到 2 的幂；建议 >= 4 * batch
+    constexpr std::size_t kCap = 4096;    // rounded up to a power of two; >= 4 * batch is recommended
     constexpr std::size_t kBatch = 256;
     constexpr std::uint64_t kTotal = 1'000'000;
 
@@ -125,14 +134,14 @@ int main() {
     std::thread consumer([&] {
         std::vector<std::uint64_t> buf(kBatch);
         for (;;) {
-            if (q.prefetch() == 0) {              // 一次 acquire load 打开窗口
-                if (q.producer_closed()) break;   // close() 内含 flush，此时数据必已可见
+            if (q.prefetch() == 0) {              // one acquire load opens the window
+                if (q.producer_closed()) break;   // close() flushes internally, so the data is visible by now
                 std::this_thread::yield();
                 continue;
             }
             const std::size_t k = q.read(buf.data(), kBatch);
             received += k;
-            q.release();                          // 归还 k 个槽位给生产者
+            q.release();                          // return the k slots to the producer
         }
     });
 
@@ -141,11 +150,11 @@ int main() {
     while (next < kTotal) {
         const std::size_t n = std::min(kBatch, static_cast<std::size_t>(kTotal - next));
         for (std::size_t i = 0; i < n; ++i) buf[i] = next + i;
-        const std::size_t k = q.fill(buf.data(), n);   // write + flush：每批一次发布
+        const std::size_t k = q.fill(buf.data(), n);   // write + flush: one publication per batch
         next += k;
-        if (k == 0) std::this_thread::yield();         // 环满：先让消费者跑，不要跟 flush
+        if (k == 0) std::this_thread::yield();         // ring is full: let the consumer run, do not re-flush
     }
-    q.close();                                // 必须在生产者线程调用
+    q.close();                                // must be called on the producer thread
     consumer.join();
 
     std::printf("received = %llu\n", static_cast<unsigned long long>(received));
@@ -153,40 +162,43 @@ int main() {
 }
 ```
 
-三条顺序要求，写错了就是 UB 或死等：
+Three ordering requirements; getting them wrong means UB or a dead wait:
 
-1. **`close()` 由生产者线程在写完最后一批之后调用**（它内部先 `flush()` 再置位）。
-2. **消费者靠 `producer_closed()` 退出**：只有 `prefetch() == 0` 之后才允许检查该标志；
-   因为标志是 `flush` 之后才置位的，看到标志就一定能看到数据。
-3. **两侧都 `join()` 之后**才能销毁队列对象。
+1. **`close()` is called by the producer thread after the last batch has been written** (internally it
+   calls `flush()` first and only then sets the flag).
+2. **The consumer exits via `producer_closed()`**: the flag may only be checked once `prefetch() == 0`.
+   Because the flag is set only after the `flush`, seeing the flag means the data is guaranteed to be visible.
+3. **Destroy the queue object only after both sides have `join()`ed.**
 
-## 4. 五种使用形态
+## 4. Five usage forms
 
-下面的片段各自独立可编译，假定 `Quote` 是用户自己的消息类型（形如 `struct Quote { std::uint64_t ts; double px; };`）。
+The snippets below are each independently compilable. They assume `Quote` is a message type of your own
+(of the form `struct Quote { std::uint64_t ts; double px; };`).
 
-### 4.1 单元素：`push` / `flush` + `prefetch` / `pop` / `release`
+### 4.1 Single element: `push` / `flush` + `prefetch` / `pop` / `release`
 
 ```cpp
 std::uint64_t single_element(spsc::spate<std::uint64_t>& q, std::uint64_t v) {
-    if (q.push(v)) q.flush();          // 写成功才发布；失败时不要补 flush
+    if (q.push(v)) q.flush();          // publish only on success; do not add a flush on failure
     std::uint64_t sum = 0, out = 0;
-    if (q.prefetch() == 0) return 0;   // 窗口里没有可见数据
-    while (q.pop(out)) sum += out;     // 零原子操作
-    q.release();                       // 一次 release store 归还
+    if (q.prefetch() == 0) return 0;   // nothing visible in the window
+    while (q.pop(out)) sum += out;     // zero atomics
+    q.release();                       // one release store returns the slots
     return sum;
 }
 ```
 
-`push` 返回 `false` 表示环满；`pop` 返回 `false` 表示窗口读尽。两者都不阻塞。
-**这是左端点形态**——每元素两次原子操作，只在偶发单条数据时用它。
+`push` returning `false` means the ring is full; `pop` returning `false` means the window is exhausted.
+Neither blocks. **This is the left end of the spectrum** — two atomic operations per element; use it only
+for the occasional single element.
 
-### 4.2 批量写：`write` / `fill`
+### 4.2 Batch write: `write` / `fill`
 
 ```cpp
 std::size_t bulk_write(spsc::spate<Quote>& q, const std::vector<Quote>& batch) {
-    const std::size_t k = q.write(batch.data(), batch.size());  // 只搬入，不发布
+    const std::size_t k = q.write(batch.data(), batch.size());  // copies in only, does not publish
     if (k != 0) q.flush();
-    return k;                                                  // 0 表示环满
+    return k;                                                  // 0 means the ring is full
 }
 
 std::size_t bulk_fill(spsc::spate<Quote>& q, const std::vector<Quote>& batch) {
@@ -194,16 +206,17 @@ std::size_t bulk_fill(spsc::spate<Quote>& q, const std::vector<Quote>& batch) {
 }
 ```
 
-`write` 返回实际写入数（`0..min(n, capacity)`）：可能因为环满而**部分成功**，调用方要
-按返回值推进自己的游标。`fill` 是 `write + flush` 的合并，只要是「攒好一批再发布」的
-场景，直接用 `fill` 更省一次调用与一次分支。
+`write` returns how many elements were actually written (`0..min(n, capacity)`): it may **partially
+succeed** because the ring is full, so the caller has to advance its own cursor by the return value.
+`fill` is `write + flush` merged; wherever the pattern is "accumulate a batch, then publish", calling
+`fill` directly saves one call and one branch.
 
-### 4.3 批量读：`read` / `drain`
+### 4.3 Batch read: `read` / `drain`
 
 ```cpp
 std::size_t bulk_read(spsc::spate<Quote>& q, std::vector<Quote>& dst) {
     if (q.prefetch() == 0) return 0;
-    const std::size_t k = q.read(dst.data(), dst.size());      // 不超过已开窗口
+    const std::size_t k = q.read(dst.data(), dst.size());      // never more than the open window
     q.release();
     return k;
 }
@@ -213,93 +226,96 @@ std::size_t bulk_drain(spsc::spate<Quote>& q, std::vector<Quote>& dst) {
 }
 ```
 
-`read` **不会自己开窗**：它只能读上一次 `prefetch()` 打开的窗口，所以热路径上要么成对调用
-`prefetch` + `read` + `release`，要么直接用合并版本 `drain`。`drain` 每批只付 1 次
-`acquire load` + 1 次 `release store`。注意 `drain` 在环空时仍会调用 `release()`，以维持
-`drain == prefetch + read + release` 的等价式（`release()` 内部会跳过无意义的重复写入）。
+`read` **does not open a window by itself**: it can only read the window that the previous `prefetch()`
+opened, so on the hot path either call `prefetch` + `read` + `release` as a pair, or use the merged
+version `drain` directly. `drain` pays only 1 `acquire load` + 1 `release store` per batch. Note that
+`drain` still calls `release()` when the ring is empty, in order to preserve the equivalence
+`drain == prefetch + read + release` (`release()` skips pointless repeated writes internally).
 
-### 4.4 零拷贝：`reserve` / `commit` + `peek` / `advance`
+### 4.4 Zero-copy: `reserve` / `commit` + `peek` / `advance`
 
 ```cpp
 void zero_copy(spsc::spate<std::uint64_t>& q) {
     std::size_t n = 0;
     if (std::uint64_t* p = q.reserve(256, n); p != nullptr && n != 0) {
         for (std::size_t i = 0; i < n; ++i) p[i] = i;
-        q.commit(n);            // 确认写入了 n 个（不发布）
+        q.commit(n);            // confirm that n elements were written (does not publish)
         q.flush();
     }
     std::size_t m = 0;
     if (const std::uint64_t* r = q.peek(m); r != nullptr && m != 0) {
         std::uint64_t sum = 0;
         for (std::size_t i = 0; i < m; ++i) sum += r[i];
-        q.advance(m);           // 推进读游标（不归还空间）
+        q.advance(m);           // advance the read cursor (does not return space)
         q.release();
         (void)sum;
     }
 }
 ```
 
-零拷贝路径只对 `trivially copyable` 的 `T` 可用（`requires` 约束，非平凡类型必须走
-`push` / `write` 的构造/析构路径）。两条硬规则：
+The zero-copy path is available only for `trivially copyable` `T` (a `requires` constraint; non-trivial
+types must go through the construct/destruct path of `push` / `write`). Two hard rules:
 
-- 返回的区间**永不跨越缓冲区末尾**，长度通过出参 `n` / `m` 返回。回绕只会让一次往返变短，
-  绝不会拆成语义不清的两段拷贝。
-- `commit(k)` 必须与上一次 `reserve()` 配对，且一次 `reserve` 只能 `commit` 一次；
-  `advance(k)` 同理与 `peek()` 配对。`k` 超过预留/开窗长度会在 debug 下断言失败
-  （`NDEBUG` 下无开销）。
+- The returned range **never crosses the end of the buffer**, and its length is returned through the
+  out-parameter `n` / `m`. Wrap-around only makes one round trip shorter; it never splits into two
+  copies of murky semantics.
+- `commit(k)` must pair with the preceding `reserve()`, and one `reserve` may be committed only once;
+  `advance(k)` likewise pairs with `peek()`. A `k` larger than the reserved/opened length fails an
+  assertion in debug builds (no overhead under `NDEBUG`).
 
-### 4.5 关闭语义
+### 4.5 Close semantics
 
 ```cpp
-// 生产者线程结束时：flush + 置位 kProducerClosed（一次 release store）
+// when the producer thread finishes: flush + set kProducerClosed (one release store)
 void producer_finish(spsc::spate<Quote>& q) {
     q.close();
 }
 
-// 消费者线程的退出条件：没有可见数据，且生产者已收工
+// the consumer's exit condition: no visible data, and the producer has finished
 bool consumer_should_stop(spsc::spate<Quote>& q) {
-    if (q.prefetch() != 0) return false;   // 还有数据，先取走
-    return q.producer_closed();            // 已排空 + 生产者收工
+    if (q.prefetch() != 0) return false;   // there is still data: take it first
+    return q.producer_closed();            // drained + producer finished
 }
 
-// 消费者结束时（可选）：告知生产者「我不会再取数据了」
+// when the consumer finishes (optional): tell the producer "I will not take any more data"
 void consumer_finish(spsc::spate<Quote>& q) {
     q.close_from_consumer();
 }
 ```
 
-| 方法 | 含义 |
+| Method | Meaning |
 | --- | --- |
-| `close()` | 生产者结束：先 `flush()` 再置 `kProducerClosed`。幂等，标志只增不减 |
-| `producer_closed()` | 消费者用它决定何时安全退出 |
-| `close_from_consumer()` | 消费者结束：置 `kConsumerClosed`（不动数据通路） |
-| `consumer_closed()` | 生产者用它决定何时放弃生产 |
+| `close()` | The producer is done: `flush()` first, then set `kProducerClosed`. Idempotent; the flag only goes up |
+| `producer_closed()` | The consumer uses it to decide when it is safe to exit |
+| `close_from_consumer()` | The consumer is done: set `kConsumerClosed` (without touching the data path) |
+| `consumer_closed()` | The producer uses it to decide when to give up producing |
 
-两个标志互相独立，也不隐含「数据已排空」的语义——`close()` 之后消费者仍然可以把剩余数据
-全部取走（`close()` 里的 `flush` 保证了这一点）。
+The two flags are independent of each other and do not imply "the data has been drained" either — after
+`close()` the consumer can still take out all the remaining data (the `flush` inside `close()` guarantees
+that).
 
-## 5. 配置与选型
+## 5. Configuration and sizing
 
-### 5.1 硬约束
+### 5.1 Hard constraints
 
-| 约束 | 说明 |
+| Constraint | Explanation |
 | --- | --- |
-| 容量可传任意值 | 会自动 `std::bit_ceil` 到最小的 2 的幂（下限 2）；实际容量用 `capacity()` 查。只有大到无法规整时才会抛 `std::length_error` |
-| `capacity >= 4 * batch` | 否则生产端频繁撞满环，吞吐会塌陷（见 5.3） |
-| `T` 必须 nothrow 可析构、nothrow 可移动构造 | 编译期 `static_assert` |
-| 对象 64 B 对齐堆缓冲，自身 `alignas(SPSC_SPATE_SEPARATION)` | 默认 128 B（x86-64 / aarch64 / ppc64），s390x 为 256 B，其它 64 B；用 `-DSPSC_SPATE_SEPARATION=<n>` 覆盖 |
-| `SPSC_SPATE_NOINLINE` | 覆盖冷路径 `refill()` 的 `noinline` 属性（默认按编译器自动选择） |
+| The capacity may be any value | It is automatically rounded up by `std::bit_ceil` to the smallest power of two (minimum 2); query the actual capacity with `capacity()`. It throws `std::length_error` only when the value is too large to be rounded up |
+| `capacity >= 4 * batch` | Otherwise the producer keeps hitting a full ring and throughput collapses (see 5.3) |
+| `T` must be nothrow destructible and nothrow move constructible | compile-time `static_assert` |
+| The object uses a 64 B-aligned heap buffer and is itself `alignas(SPSC_SPATE_SEPARATION)` | 128 B by default (x86-64 / aarch64 / ppc64), 256 B on s390x, 64 B elsewhere; override with `-DSPSC_SPATE_SEPARATION=<n>` |
+| `SPSC_SPATE_NOINLINE` | Overrides the `noinline` attribute of the cold path `refill()` (by default it is chosen per compiler) |
 
-### 5.2 推荐起点
+### 5.2 Recommended starting point
 
-| 参数 | 推荐 | 依据 |
+| Parameter | Recommendation | Rationale |
 | --- | --- | --- |
-| `capacity` | **4096** | `cap` 从 1024 起才进入吞吐平台期；4096 能给 batch 256–512 留出 8–16 批的缓冲 |
-| `batch` | **256–512** | 批量扫描的最低点落在 256（1.05 ns/元素） |
-| 元素大小 | `<= 64 B` 收益最好 | 128 B 时零拷贝收益缩到 1.15–1.38× |
-| 线程 | 两端绑到不同物理核 | 同核或 SMT 兄弟核上结果完全不同 |
+| `capacity` | **4096** | `cap` only enters the throughput plateau from 1024 on; 4096 leaves room for 8–16 batches of 256–512 |
+| `batch` | **256–512** | the minimum of the batch sweep sits at 256 (1.05 ns/element) |
+| Element size | `<= 64 B` gives the best return | at 128 B the zero-copy benefit shrinks to 1.15–1.38× |
+| Threads | pin the two ends to different physical cores | on the same core or on SMT sibling cores the results are completely different |
 
-### 5.3 实测：批量大小（`u64`，`cap=4096`，ns/元素）
+### 5.3 Measured: batch size (`u64`, `cap=4096`, ns/element)
 
 | batch | **spate** | LFQueue_batch | rigtorp(-emu) | moodycamel(-emu) |
 | --- | --- | --- | --- | --- |
@@ -314,14 +330,17 @@ void consumer_finish(spsc::spate<Quote>& q) {
 | 256 | **1.05** | 1.03 | 16.5 | 7.70 |
 | 512 | 1.39 | **0.885** | 14.4 | 10.8 |
 
-- `rigtorp` / `moodycamel` 没有批量 API，这里用逐元素循环**模拟**批量（后缀 `-emu`），
-  所以它们在这张表里天然吃亏；这张表读的是「spate 自己的曲线形状」，不是选型对比。
-- `batch <= 32` 不建议：每元素还要摊 3 ns 以上。`batch in {256, 512}` 是平台区。
-- 512 这一档 spate 落后于 LFQueue SPSCQueueBatch（真批量接口）：该档 `prod_full` 计数器
-  从 256 档的 5.1 万涨到 207 万，说明 `cap=4096` 只装得下 8 个 512 批，生产端已频繁撞满。
-  要么降 batch，要么把 `cap` 提到 `>= 4 * batch`。
+- `rigtorp` / `moodycamel` have no batch API, so here an element-at-a-time loop **emulates** batching
+  (suffix `-emu`); they are therefore handicapped in this table by construction. This table is about
+  "the shape of spate's own curve", not a selection comparison.
+- `batch <= 32` is not recommended: each element still pays 3 ns or more. `batch in {256, 512}` is the
+  plateau.
+- In the 512 column spate trails LFQueue SPSCQueueBatch (a true batch interface): for that column the
+  `prod_full` counter rises from 51 thousand in the 256 column to 2.07 million, which shows that
+  `cap=4096` holds only 8 batches of 512 and the producer is already hitting a full ring frequently.
+  Either lower the batch, or raise `cap` to `>= 4 * batch`.
 
-### 5.4 实测：容量（`u64`，`batch=64`，ns/元素）
+### 5.4 Measured: capacity (`u64`, `batch=64`, ns/element)
 
 | capacity | **spate** | LFQueue_batch | moodycamel(-emu) | rigtorp(-emu) |
 | --- | --- | --- | --- | --- |
@@ -332,249 +351,274 @@ void consumer_finish(spsc::spate<Quote>& q) {
 | 4096 | 1.89 | 1.87 | 8.32 | 14.8 |
 | 16384 | 1.85 | 2.31 | 8.37 | 13.2 |
 
-`cap` 从 1024 往后基本平坦（1.8–1.9 ns），再大只增加缓存占用与生产者延迟，不再提吞吐。
-头文件注释记录的另一台机器（i7-4700MQ）上：`cap=4096`、`batch 256–512` 可达 ~0.6 ns/元素，
-而 `cap=256` 时任何 batch 都在 2.6 ns 以上（2.6–4.4 ns）。**趋势与这里的表一致，绝对值差一档。**
+`cap` is basically flat from 1024 on (1.8–1.9 ns); anything larger only adds cache footprint and
+producer latency and no longer raises throughput. On the other machine recorded in the header comment
+(i7-4700MQ): with `cap=4096` and `batch 256–512` it reaches ~0.6 ns/element, whereas with `cap=256`
+any batch is above 2.6 ns (2.6–4.4 ns). **The trend agrees with the table here; the absolute values are
+one level apart.**
 
-### 5.5 一批该攒多大
+### 5.5 How big should one batch be
 
-`batch` 的下界由「每批固定开销 / 每元素可变开销」的交叉点决定：曲线上 32→64 还有一级台阶
-（3.05 → 1.60 ns/元素），取 256–512 是为了让固定的两次原子操作彻底摊销进噪声。上界由延迟需求决定——批越大，
-消费者看到第一条数据的等待时间越长，队列里越可能出现「一批数据同时可见」的突发。
-如果需要低尾延迟，把 `batch` 降到 64 并接受 1.6 ns/元素。
+The lower bound of `batch` is set by the crossover point between "fixed cost per batch / variable cost
+per element": on the curve there is still a step from 32 to 64 (3.05 → 1.60 ns/element), and choosing
+256–512 is what amortizes the two fixed atomic operations fully into the noise. The upper bound is set by
+the latency requirement — the larger the batch, the longer the consumer waits before it sees the first
+element, and the more likely a burst in which "a whole batch becomes visible at once" is in the queue.
+If you need low tail latency, drop `batch` to 64 and accept 1.6 ns/element.
 
-## 6. 什么时候不要用它
+## 6. When not to use it
 
-这个库是**吞吐优先**的单一目标设计，下面这些场景它的表现不如朴素的替代品，是明确的设计取舍：
+This library is a single-goal, **throughput-first** design. In the scenarios below it performs worse than
+plain alternatives; that is an explicit design trade-off:
 
-| 场景 | 实测 | 结论 |
+| Scenario | Measured | Conclusion |
 | --- | --- | --- |
-| 单元素 ping-pong（请求/应答，每轮一次往返） | 250.6 ns/往返（rigtorp 210.7、moodycamel 219.2、LFQueue 315.5） | 落后 14–19%，**没有优势**。用它只会多付一层批量簿记 |
-| `batch = 1` 的循环 | 46.5 ns/元素，同档 moodycamel 12.9（约 3.6 倍差） | 每元素一次 `flush`，等于退化成逐元素发布，最差用法 |
-| 超小容量（`cap = 16`） | 13.6 ns/元素（同条件 `cap=4096` 为 1.9） | 生产端不停撞满环，批量的摊销被吃光 |
-| 多生产者 / 多消费者 | — | 这是 SPSC 队列，协议层面就不支持 |
-| 需要阻塞语义（满则等、空则等） | — | 全部 API 非阻塞，等待策略由调用方实现 |
-| 需要无界增长 | — | 容量固定，满了就是 `false` / `0` |
-| 需要共享所有权（两端各自持有、谁最后一个走谁销毁） | — | 单一对象、无引用计数；对象必须活得比两条线程久 |
-| 需要运行时动态选队列实现 | — | 无虚函数、无 `std::function`：这是它能零原子的前提 |
+| Single-element ping-pong (request/response, one round trip per round) | 250.6 ns/round trip (rigtorp 210.7, moodycamel 219.2, LFQueue 315.5) | 14–19% behind, **no advantage**. Using it only pays for an extra layer of batch bookkeeping |
+| A loop with `batch = 1` | 46.5 ns/element, moodycamel 12.9 in the same column (about 3.6× apart) | one `flush` per element, i.e. degraded to element-at-a-time publication, the worst possible usage |
+| Very small capacity (`cap = 16`) | 13.6 ns/element (1.9 with `cap=4096` under the same conditions) | the producer keeps hitting a full ring and the batch amortization is eaten up |
+| Multiple producers / multiple consumers | — | this is an SPSC queue; the protocol does not support it |
+| Need blocking semantics (wait when full, wait when empty) | — | every API is non-blocking; the waiting policy is up to the caller |
+| Need unbounded growth | — | the capacity is fixed; a full ring means `false` / `0` |
+| Need shared ownership (each end holds its own handle, whoever leaves last destroys) | — | a single object, no reference counting; the object must outlive both threads |
+| Need to pick the queue implementation at run time | — | no virtual functions, no `std::function`: that is the precondition for its zero atomics |
 
-一句话：**如果你在一条线程里逐条轮询、每条都要立刻被对方看见，不要用 `spsc::spate`。**
+In one sentence: **if you poll element by element in one thread and every element must be seen by the
+other side immediately, do not use `spsc::spate`.**
 
-## 7. 已知陷阱
+## 7. Known pitfalls
 
-### 7.1 写失败后不要「补一次 flush」
+### 7.1 Do not "add one more flush" after a failed write
 
-`push` / `write` 返回 0 或 `false` 意味着环满，此时 `flush()` 什么也发布不了，但它**仍然会向
-`tail_` 做一次 release store**——那正是消费者正在轮询的缓存行。白刷一次换来的是把该行
-从消费者手里抢回来。实测（逐元素循环）：**37 ns → 55 ns/元素，劣化 +35%**。
+`push` / `write` returning 0 or `false` means the ring is full; at that point `flush()` has nothing to
+publish, yet it **still performs a release store to `tail_`** — exactly the cache line the consumer is
+polling. A wasted flush only takes that line back from the consumer. Measured (element-at-a-time
+loop): **37 ns → 55 ns/element, a 35% degradation**.
 
 ```cpp
-// 错
-if (!q.push(v)) { q.flush(); }      // 空转刷 tail_
-// 对
-if (q.push(v)) { q.flush(); }       // 只有真的写入了才发布
+// wrong
+if (!q.push(v)) { q.flush(); }      // flushes tail_ for nothing
+// right
+if (q.push(v)) { q.flush(); }       // publish only when something was really written
 ```
 
-### 7.2 `push` / `write` 不发布，`pop` / `read` 不归还
+### 7.2 `push` / `write` do not publish, `pop` / `read` do not return
 
-两条对称的「不」：
+Two symmetric "do nots":
 
-- 写完不 `flush()`：数据留在生产者私有游标后面，消费者 `prefetch()` 看到 0。这是特性，不是 bug —— 它让你能一次发布一批。
-- 读完不 `release()`：槽位不会还给生产者，生产者最终会停在「环满」。这也是特性 —— 它让你能把一批数据消费完再统一归还。
+- Not calling `flush()` after writing: the data stays behind the producer's private cursor and the
+  consumer's `prefetch()` sees 0. This is a feature, not a bug — it is what lets you publish a whole
+  batch at once.
+- Not calling `release()` after reading: the slots are not returned to the producer, and the producer
+  eventually stops at "ring full". This is a feature too — it lets you consume a whole batch and then
+  return it in one go.
 
-`reserve` / `commit` 与 `peek` / `advance` 同样是「不发布 / 不归还」的半成品：
-`commit` 之后仍需 `flush()`，`advance` 之后仍需 `release()`。
+`reserve` / `commit` and `peek` / `advance` are likewise half-finished products that "do not publish /
+do not return": after `commit` you still need `flush()`, and after `advance` you still need `release()`.
 
-### 7.3 窗口是快照，新数据要重新开窗
+### 7.3 The window is a snapshot; new data needs a new window
 
-`prefetch()` 把 `tail_` 拷进消费者的私有窗口 `cwindow_`。之后生产者再 `flush()` 多少批，
-当前窗口都不会变大；`pop` / `read` 只与这个快照比较。要在本批里看到新数据，只能重新
-`prefetch()`（或再调一次 `drain`）。把 `prefetch` 的返回值缓存起来跨循环复用，是最常见的
-「数据明明写进去了却读不到」的原因。
+`prefetch()` copies `tail_` into the consumer's private window `cwindow_`. No matter how many more
+batches the producer `flush()`es afterwards, the current window never grows; `pop` / `read` compare only
+against this snapshot. To see new data within the current batch, you can only call `prefetch()` again
+(or call `drain` once more). Caching the return value of `prefetch` and reusing it across loop iterations
+is the most common cause of "the data is clearly there but cannot be read".
 
-### 7.4 对象必须活得比两条线程久
+### 7.4 The object must outlive both threads
 
-没有共享所有权、没有引用计数——这是它把每元素原子操作降到 0 的代价。两条线程都 `join()`
-之后再销毁对象；用 `std::shared_ptr` 包一层也可以，但那只是把生命周期管理搬到队列外面，
-不是队列的性质。
+There is no shared ownership and no reference counting — that is the price it pays for getting the
+per-element atomic operations down to 0. Destroy the object only after both threads have `join()`ed;
+wrapping it in a `std::shared_ptr` is also possible, but that only moves lifetime management outside the
+queue, it is not a property of the queue.
 
-### 7.5 其他
+### 7.5 Other pitfalls
 
-| 陷阱 | 说明 |
+| Pitfall | Explanation |
 | --- | --- |
-| 容量 1 | 构造即抛异常：容量 1 无法区分「空」与「满」 |
-| 两端方法混用 | 在生产者线程调 `prefetch` / `release`，或在消费者线程调 `flush` / `push`，都是 UB（非原子数据竞争） |
-| 零拷贝越界 | `commit(k)` 的 `k` 不得大于 `reserve` 返回的长度；`advance(k)` 同理。debug 下断言，release 下静默破坏协议 |
-| `size_approx()` 不是长度 | 它读两个共享游标且各自 `relaxed`，只作观测（日志/监控），不可用于正确性判断 |
-| `empty()` / `available()` 是消费者侧概念 | 它们读消费者私有窗口，生产者调用没有意义 |
-| 非平凡类型没有零拷贝 | `reserve` / `peek` 有 `requires std::is_trivially_copyable_v<T>`；借用指针批量构造/析构对象请走 `push` / `write` |
-| 单元素 `push` 也会走 `refill` | 环满后再 `push` 会进冷路径读一次 `head_`（`noinline`），别把它放在热循环的紧凑分支里 |
+| Capacity 1 | throws on construction: with capacity 1 you cannot distinguish "empty" from "full" |
+| Mixing the methods of the two ends | calling `prefetch` / `release` on the producer thread, or `flush` / `push` on the consumer thread, is UB (a non-atomic data race) |
+| Zero-copy out of bounds | the `k` in `commit(k)` must not exceed the length returned by `reserve`; the same holds for `advance(k)`. It asserts in debug and silently corrupts the protocol in release |
+| `size_approx()` is not a length | it reads both shared cursors with `relaxed` and is for observation only (logging/monitoring); it must not be used for correctness decisions |
+| `empty()` / `available()` are consumer-side concepts | they read the consumer's private window; calling them from the producer is meaningless |
+| No zero-copy for non-trivial types | `reserve` / `peek` carry `requires std::is_trivially_copyable_v<T>`; to construct/destruct objects in bulk through a borrowed pointer, use `push` / `write` |
+| A single-element `push` also goes through `refill` | pushing again on a full ring enters the cold path and reads `head_` once (`noinline`); do not put it in a tight branch of the hot loop |
 
-## 8. 正确性保证
+## 8. Correctness guarantees
 
-三层证据，从形式化语义到底层断言。
+Three layers of evidence, from formal semantics down to low-level assertions.
 
-### 8.1 GenMC 形式化验证
+### 8.1 GenMC formal verification
 
-用 [GenMC](https://plv.mpi-sws.org/genmc/)（v0.20.0，RC11 内存模型，执行空间穷举）验证协议本身：
+The protocol itself is verified with [GenMC](https://plv.mpi-sws.org/genmc/) (v0.20.0, RC11 memory
+model, exhaustive exploration of the execution space):
 
-| 模型 | 配置 | 结果 |
+| Model | Configuration | Result |
 | --- | --- | --- |
-| 主协议（`push`/`flush`/`prefetch`/`pop`/`release`，三游标） | 12 组 `CAP × ROUNDS × BATCH`，合计 1,164 个执行 | `No errors` |
-| 主协议·自旋加强（强制全部成功，探索更多交错） | 2 组，合计 57,256 个执行 | `No errors` |
-| 6 条不变量专用场景（未 flush 不可见 / 窗口快照 / 无覆盖 / release 后可重用 / 无丢失 / 无竞争） | 12 个场景 | `No errors` |
-| 批量与零拷贝扩展（`write`/`read`/`drain`、`reserve`/`commit`/`peek`/`advance`、回绕索引、不跨末尾） | 6 组，合计 7,397 个执行 | `No errors` |
+| Main protocol (`push`/`flush`/`prefetch`/`pop`/`release`, three cursors) | 12 combinations of `CAP × ROUNDS × BATCH`, 1,164 executions in total | `No errors` |
+| Main protocol, spin-hardened (forces all operations to succeed, exploring more interleavings) | 2 combinations, 57,256 executions in total | `No errors` |
+| 6 scenarios dedicated to the invariants (invisible before flush / window snapshot / no overwrite / reusable after release / no loss / no race) | 12 scenarios | `No errors` |
+| Batch and zero-copy extensions (`write`/`read`/`drain`, `reserve`/`commit`/`peek`/`advance`, wrap-around indexing, not crossing the end) | 6 combinations, 7,397 executions in total | `No errors` |
 
-反例工程证明模型有检出能力——把任一 `release` / `acquire` 改成 `relaxed`、把 `flush()` 删掉、
-或让 `reserve`/`peek` 不按缓冲区末尾截断，GenMC 立刻报 `Non-atomic race` 或断言失败：
-7 个注入缺陷全部被检出。
+Counterexample engineering proves that the model does have detection power — turn any `release` /
+`acquire` into `relaxed`, delete the `flush()`, or let `reserve`/`peek` not truncate at the end of the
+buffer, and GenMC immediately reports `Non-atomic race` or an assertion failure: all 7 injected defects
+were detected.
 
-细节与原始日志：
+Details and raw logs:
 
-- [`verify_genmc/spate/README.md`](verify_genmc/spate/README.md) — 主协议，含六条不变量的纸面证明与 GenMC 证据
-- [`verify_genmc/spate/README_bulk.md`](verify_genmc/spate/README_bulk.md) — 批量/零拷贝扩展，含「回绕截断是正确性前提」的反例
+- [`formal/genmc/README.md`](formal/genmc/README.md) — main protocol, including the paper proof of the six invariants and the GenMC evidence
+- [`formal/genmc/README_bulk.md`](formal/genmc/README_bulk.md) — batch/zero-copy extensions, including the counterexample that "wrap-around truncation is a precondition of correctness"
 
-这份验证在历史上抓到过的真 bug：批量 `memcpy` 没按缓冲区末尾截断——单元素路径不受影响，
-冒烟测试与双线程压测都没抓到，只有随机化差分与 GenMC 模型暴露了它。
+Real bugs this verification has caught in the past: a batch `memcpy` that did not truncate at the end of
+the buffer — the single-element path was unaffected, neither the smoke test nor the two-thread stress
+test caught it, and only randomized differential testing and the GenMC model exposed it.
 
-### 8.2 GoogleTest：83 个用例
+### 8.2 GoogleTest: 83 test cases
 
-`test/spate_gtest_api.cpp` 按公开 API 分组（Capacity / Visibility / Bounds / Wrap / Bulk /
-ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite、83 个用例，
-其中四类不变量各有用例独立断言：
+`test/spate_gtest_api.cpp` is grouped by public API (Capacity / Visibility / Bounds / Wrap / Bulk /
+ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded): 11 suites, 83 test cases, and four
+classes of invariants are each asserted by their own cases:
 
-| 不变量 | 断言方式 |
+| Invariant | How it is asserted |
 | --- | --- |
-| I1 `flush` 之前数据对消费者不可见 | `push`/`write`/`reserve+commit` 后 `prefetch() == 0` |
-| I2 `prefetch` 打开的是快照 | 生产者继续 `flush` 不会让已开窗口变大 |
-| I3 `release` 之后生产者才能复用槽位 | `prefetch`/`pop` 本身不归还空间 |
-| I4 未 `flush` 的数据任何时刻都读不到 | 含「已有窗口打开时追加写入」 |
+| I1 data is invisible to the consumer before `flush` | `prefetch() == 0` after `push`/`write`/`reserve+commit` |
+| I2 `prefetch` opens a snapshot | further `flush`es by the producer do not grow an already opened window |
+| I3 the producer can only reuse slots after `release` | `prefetch`/`pop` themselves do not return space |
+| I4 unflushed data is unreadable at any moment | includes "appending writes while a window is already open" |
 
-### 8.3 回归测试：400,089 条断言
+### 8.3 Regression test: 400,089 assertions
 
-`test/spate_test.cpp` 是不用断言框架的差分回归：7 组功能用例（容量准入 / flush 可见性 / 满空边界 /
-回绕 / 批量搬运 / 生命周期 / close）+ 零拷贝批量 + 2 个种子的随机化差分（对照 `std::deque`，
-覆盖回绕与部分成功）+ 4 组双线程大流量（batch 1/8/64/1024，最大 200 万元素），输出
-`400089 checks, 0 failures`。
+`test/spate_test.cpp` is a differential regression that does not use an assertion framework: 7 groups of
+functional cases (capacity admission / flush visibility / full-empty boundaries / wrap-around / bulk
+transfer / lifetime / close) + zero-copy bulk + randomized differential testing with 2 seeds (against
+`std::deque`, covering wrap-around and partial success) + 4 groups of two-thread high-volume runs (batch
+1/8/64/1024, up to 2 million elements), printing `400089 checks, 0 failures`.
 
-## 9. 构建、测试与基准
+## 9. Build, test, and benchmarks
 
 ```sh
-# 构建（三个目标：gtest 用例、回归测试、基准）
+# build (three targets: gtest cases, regression test, benchmark)
 xmake build -y spsc_spate_gtest spsc_spate_test spsc_spate_gbench
 
-# 83 个 API 正确性用例（0.1 s 量级）
+# the 83 API correctness cases (on the order of 0.1 s)
 xmake run spsc_spate_gtest
 
-# 400,089 条断言的回归（含双线程压测，同样 0.1 s 量级）
+# the 400,089-assertion regression (includes the two-thread stress run, also on the order of 0.1 s)
 xmake run spsc_spate_test
 
-# 七组基准，按需筛选
+# seven benchmark groups, filtered as needed
 xmake run spsc_spate_gbench --benchmark_filter=Bulk
 xmake run spsc_spate_gbench --benchmark_filter='ZC/|Rtt/'
 xmake run spsc_spate_gbench --benchmark_filter=Cap
 ```
 
-基准的七个角度（每个一个 `BENCHMARK` 组，命名可用 `--benchmark_filter` 前缀筛选）：
+The seven angles of the benchmark (one `BENCHMARK` group each, selectable by prefix with
+`--benchmark_filter`):
 
-| 组 | 扫描对象 | 配置 |
+| Group | What it sweeps | Configuration |
 | --- | --- | --- |
-| `Bulk/` | 批量大小 1–512 | `u64`，`cap=4096` |
-| `Elems/` | 元素大小 `u8`/`u64`/32 B/64 B/128 B | `batch in {64, 256}` |
-| `Cap/` | 容量 16–16384 | `u64`，`batch=64` |
-| `ZC/` | 零拷贝 vs `write`/`read` | `u64`/64 B/128 B，`batch in {64, 256}` |
-| `Rtt/` | 单元素 ping-pong 往返 | `u64`，`cap=4096` |
-| `Mismatch/` | 生产快、消费慢（消费端注入忙等） | 每元素 0/40/160 参考周期 |
-| `Stability/` | 同配置多窗口方差 | 5 次 repetition |
+| `Bulk/` | batch size 1–512 | `u64`, `cap=4096` |
+| `Elems/` | element size `u8`/`u64`/32 B/64 B/128 B | `batch in {64, 256}` |
+| `Cap/` | capacity 16–16384 | `u64`, `batch=64` |
+| `ZC/` | zero-copy vs `write`/`read` | `u64`/64 B/128 B, `batch in {64, 256}` |
+| `Rtt/` | single-element ping-pong round trip | `u64`, `cap=4096` |
+| `Mismatch/` | fast producer, slow consumer (busy-wait injected on the consumer side) | 0/40/160 reference cycles per element |
+| `Stability/` | variance across windows with the same configuration | 5 repetitions |
 
-两个构建细节：
+Two build details:
 
-1. **gtest / benchmark 直接引用 xmake 包缓存里已装好的产物**，不要改回 `add_packages("gtest")` /
-   `add_packages("benchmark")`——那会触发从源码重装，本机缺 Visual Studio 会失败。
-   `xmake.lua` 里的 `_gtest` / `_bench` 就是干这个的。
-2. 基准的公平性约定写在 `bench/spate_gbench.cpp` 文件头：两端线程跨 iteration 复用、
-   窗口边界用 `release`/`acquire` 的 gen 计数器握手（不计线程创建开销）、三线程绑三个
-   不同物理核、每个 benchmark 先跑一次 4096 元素的校验窗口（`verify_errors` 计数器）。
-   没有批量 API 的对手用逐元素循环模拟批量并标注 `-emu`。
+1. **gtest / benchmark reference the artifacts already installed in the xmake package cache directly**;
+   do not change them back to `add_packages("gtest")` / `add_packages("benchmark")` — that triggers a
+   reinstall from source, which fails on a machine without Visual Studio. `_gtest` / `_bench` in
+   `xmake.lua` do exactly this.
+2. The fairness conventions of the benchmark are written in the header of `bench/spate_gbench.cpp`: the
+   two end threads are reused across iterations, the window boundary uses a gen-counter handshake of
+   `release`/`acquire` (thread creation is not counted), three threads are pinned to three different
+   physical cores, and every benchmark first runs a 4096-element verification window (the
+   `verify_errors` counter). Opponents without a batch API emulate batching with an element-at-a-time
+   loop and are marked `-emu`.
 
-## 10. 数据来源与测量条件
+## 10. Data sources and measurement conditions
 
-本文所有数字都有出处，没有估算值：
+Every number in this document has a source; there are no estimates:
 
-| 数字 | 来源 |
+| Number | Source |
 | --- | --- |
-| 0.17 ns / 3.9 ns 成本分解、`+35%`（37→55 ns）、`cap=256` 2.6–4.4 ns、`cap=4096` ~0.6 ns、零拷贝 1.9×/1.5×/1.2× | `include/spsc/spate.hpp` 头部注释记录的实测（i7-4700MQ） |
-| 5.3 / 5.4 / 2 节所有表格（Bulk、Cap、ZC、Rtt） | 本文档写作时在本机重跑 `bench/spate_gbench.cpp`（命令见下），`manual_time`，每组 `min_time=0.15 s`，取 gbench 上报的 `ns_per_elem` / `ns_per_rtt` |
-| 历史交叉校验（量级一致、绝对值不同） | `bench/results_dimensions.csv`、`bench_opt_bulk/results_dimensions.csv`（`bench/compare_dimensions.cpp` 的多维度套件，4 轮中位数） |
-| GenMC 执行数 | `verify_genmc/spate/README.md`、`README_bulk.md` 的用例矩阵 |
-| 83 用例 / 400,089 断言 | `xmake run spsc_spate_gtest`、`xmake run spsc_spate_test` 的实际输出 |
+| the 0.17 ns / 3.9 ns cost breakdown, `+35%` (37→55 ns), `cap=256` 2.6–4.4 ns, `cap=4096` ~0.6 ns, zero-copy 1.9×/1.5×/1.2× | measurements recorded in the header comment of `include/spsc/spate.hpp` (i7-4700MQ) |
+| all tables in 5.3 / 5.4 / section 2 (Bulk, Cap, ZC, Rtt) | `bench/spate_gbench.cpp` re-run on this machine when this document was written (commands below), `manual_time`, `min_time=0.15 s` per group, taking the `ns_per_elem` / `ns_per_rtt` reported by gbench |
+| historical cross-checks (same magnitude, different absolute values) | `bench/results_dimensions.csv`, `bench/results_dimensions.csv` (the multi-dimension suite of `bench/compare_dimensions.cpp`, median of 4 rounds) |
+| GenMC execution counts | the case matrices in `formal/genmc/README.md`, `formal/genmc/README_bulk.md` |
+| 83 cases / 400,089 assertions | the actual output of `xmake run spsc_spate_gtest`, `xmake run spsc_spate_test` |
 
 ```sh
 xmake run spsc_spate_gbench --benchmark_filter='Bulk/|Cap/'
 xmake run spsc_spate_gbench --benchmark_filter='Rtt/|ZC/'
 ```
 
-本机测量条件（`bench/spate_gbench.cpp` 打印）：`Run on (8 X 2394 MHz CPU s)`，
-`logical_cpus=8 main_core=0 prod_core=2 cons_core=4`，即 8 个逻辑 CPU、三个线程分绑三个物理核。
+The measurement conditions on this machine (printed by `bench/spate_gbench.cpp`):
+`Run on (8 X 2394 MHz CPU s)`, `logical_cpus=8 main_core=0 prod_core=2 cons_core=4`, i.e. 8 logical CPUs
+with the three threads pinned to three different physical cores.
 
-读数注意：本机是 2.4 GHz 的 8 线程机器，共享 L3 只有 6 MB，同一配置多次运行的离散度不小
-（`Stability/` 组就是用来量化它的）。**看趋势、看数量级、看拐点，不要拿绝对值跨机器比较。**
-换机器请先跑 `Stability/` 与 `Rtt/`，再决定自己的 `capacity` / `batch`。
+A note on reading the numbers: this machine has 2.4 GHz and 8 threads with only 6 MB of shared L3, so
+repeated runs of the same configuration scatter noticeably (the `Stability/` group exists to quantify
+that). **Look at trends, at orders of magnitude, at knee points; do not compare absolute values across
+machines.** On a new machine, run `Stability/` and `Rtt/` first, then decide your own `capacity` /
+`batch`.
 
-## 11. API 一览
+## 11. API overview
 
-### 生产者（唯一一个线程）
+### Producer (the single thread)
 
-| 方法 | 返回 | 说明 |
+| Method | Returns | Notes |
 | --- | --- | --- |
-| `explicit spate(size_type capacity)` | — | 请求容量向上规整到 2 的幂（最小 2），实际值见 `capacity()` |
-| `bool push(const T&)` / `bool push(T&&)` | 是否写入 | 不发布；环满返回 `false` |
-| `size_type write(const T* src, size_type n)` | 实际写入数 | 不发布；可能部分成功 |
-| `size_type fill(const T* src, size_type n)` | 实际写入数 | `write + flush` |
-| `T* reserve(size_type n, size_type& out_n)` | 可写区间首地址 | 仅 trivially copyable；不跨末尾；`out_n <= n` |
-| `void commit(size_type k)` | — | 确认写入 `k` 个；不发布；与 `reserve` 配对 |
-| `void flush()` | — | 一次 release store，发布此前所有写入 |
-| `void close()` | — | `flush` + 置 `kProducerClosed` |
-| `size_type pending()` | 已写未发布数 | 观测用 |
+| `explicit spate(size_type capacity)` | — | the requested capacity is rounded up to a power of two (minimum 2); the actual value is in `capacity()` |
+| `bool push(const T&)` / `bool push(T&&)` | whether it was written | does not publish; returns `false` when the ring is full |
+| `size_type write(const T* src, size_type n)` | number actually written | does not publish; may partially succeed |
+| `size_type fill(const T* src, size_type n)` | number actually written | `write + flush` |
+| `T* reserve(size_type n, size_type& out_n)` | start address of a writable range | trivially copyable only; never crosses the end; `out_n <= n` |
+| `void commit(size_type k)` | — | confirms that `k` elements were written; does not publish; pairs with `reserve` |
+| `void flush()` | — | one release store that publishes everything written before it |
+| `void close()` | — | `flush` + set `kProducerClosed` |
+| `size_type pending()` | written but unpublished count | for observation |
 
-### 消费者（另一个线程）
+### Consumer (the other thread)
 
-| 方法 | 返回 | 说明 |
+| Method | Returns | Notes |
 | --- | --- | --- |
-| `size_type prefetch()` | 本次可读数 | 一次 acquire load 开窗 |
-| `bool pop(T& out)` | 是否取到 | 零原子；窗口读尽返回 `false` |
-| `size_type read(T* dst, size_type n)` | 实际读出数 | 不超过已开窗口；不自己开窗 |
-| `size_type drain(T* dst, size_type n)` | 实际读出数 | `prefetch + read + release` |
-| `const T* peek(size_type& out_n)` | 可读区间首地址 | 仅 trivially copyable；会按需开窗；不跨末尾 |
-| `void advance(size_type k)` | — | 推进读游标；不归还；与 `peek` 配对 |
-| `void release()` | — | 一次 release store，归还已消费槽位；游标未动时跳过 |
-| `void close_from_consumer()` | — | 置 `kConsumerClosed` |
+| `size_type prefetch()` | how many can be read this time | one acquire load opens the window |
+| `bool pop(T& out)` | whether one element was taken | zero atomics; returns `false` when the window is exhausted |
+| `size_type read(T* dst, size_type n)` | number actually read | never more than the opened window; does not open a window by itself |
+| `size_type drain(T* dst, size_type n)` | number actually read | `prefetch + read + release` |
+| `const T* peek(size_type& out_n)` | start address of a readable range | trivially copyable only; opens a window on demand; never crosses the end |
+| `void advance(size_type k)` | — | advances the read cursor; does not return space; pairs with `peek` |
+| `void release()` | — | one release store that returns the consumed slots; skipped when the cursor has not moved |
+| `void close_from_consumer()` | — | sets `kConsumerClosed` |
 
-### 共享查询
+### Shared queries
 
-| 方法 | 说明 |
+| Method | Notes |
 | --- | --- |
-| `capacity()` | 构造时给定的容量 |
-| `empty()` / `available()` | 消费者侧窗口状态 |
-| `size_approx()` | 粗略长度，仅观测，不用于正确性 |
-| `producer_closed()` / `consumer_closed()` | 关闭标志（`acquire` 读） |
-| `spate_round_up(n)` | `constexpr`：把任意 n 规整到最小的 2 的幂（`< 2` 时返回 2），编译期可用 |
-| `spate_valid_capacity(n)` | `constexpr` 判定：`n >= 2` 且为 2 的幂 |
+| `capacity()` | the capacity given at construction |
+| `empty()` / `available()` | consumer-side window state |
+| `size_approx()` | rough length, observation only, not for correctness |
+| `producer_closed()` / `consumer_closed()` | close flags (read with `acquire`) |
+| `spate_round_up(n)` | `constexpr`: rounds any n up to the smallest power of two (returns 2 for `< 2`), usable at compile time |
+| `spate_valid_capacity(n)` | `constexpr` predicate: `n >= 2` and a power of two |
 
 ---
 
-## 附：与其它 SPSC 队列的关系
+## Appendix: Relation to other SPSC queues
 
-设计取自 [yring](https://crates.io/crates/yring)（Rust）的批量 flush/prefetch 协议，思路源头是
-ZeroMQ 的 ypipe。与本文基准里的对手相比：
+The design is taken from the batch flush/prefetch protocol of [yring](https://crates.io/crates/yring)
+(Rust), whose idea originates from ZeroMQ's ypipe. Compared with the opponents in the benchmarks here:
 
-| 库 | 发布策略 | 批量 API | 与本库的关系 |
+| Library | Publication strategy | Batch API | Relation to this library |
 | --- | --- | --- | --- |
-| `rigtorp/SPSCQueue` | 逐元素即时发布 | 无 | 单元素延迟更好（210.7 vs 250.6 ns/往返），批量场景吃亏 |
-| `moodycamel/ReaderWriterQueue` | 逐元素即时发布（无锁但带自旋） | 无 | 同上；`batch=1` 时明显更快（12.9 vs 46.5 ns/元素） |
-| `LFQueue SPSCQueue` | 逐元素即时发布 | 无 | 往返 315.5 ns；其批量版本更差（436.1 ns，本轮最慢） |
-| `LFQueue SPSCQueueBatch` | 真批量（`publish_batch`） | 有 | 唯一「同频发布」的对手，`batch in {256, 512}` 上与本库互有胜负 |
+| `rigtorp/SPSCQueue` | immediate per-element publication | none | better single-element latency (210.7 vs 250.6 ns/round trip); loses in batch scenarios |
+| `moodycamel/ReaderWriterQueue` | immediate per-element publication (lock-free but spinning) | none | as above; noticeably faster at `batch=1` (12.9 vs 46.5 ns/element) |
+| `LFQueue SPSCQueue` | immediate per-element publication | none | 315.5 ns round trip; its batch version is worse (436.1 ns, the slowest of this round) |
+| `LFQueue SPSCQueueBatch` | true batch (`publish_batch`) | yes | the only opponent that publishes "at the same frequency"; at `batch in {256, 512}` it and this library trade wins |
 
-**结论**：批量能力不是本库独有的，本库的取舍是**把它做成唯一的用法**——没有逐元素发布
-的「快路径」分支，也就没有分支带来的不确定性与额外状态。代价是 `batch = 1` 时它是最慢的
-那个（见第 6 节）。
+**Conclusion**: batching is not unique to this library; the trade-off here is **making it the only
+usage** — there is no "fast path" branch that publishes element by element, and therefore none of the
+nondeterminism and extra state that a branch brings. The cost is that at `batch = 1` it is the slowest
+of them all (see section 6).
