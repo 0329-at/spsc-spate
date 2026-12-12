@@ -552,9 +552,9 @@ xmake run spate_patterns
 | 编译器 | C++23 模式下的 GCC、Clang、MSVC（头文件用到 `std::bit_ceil`、`std::assume_aligned`、`requires` 子句与 `std::construct_at`） |
 | CI | Linux g++ / clang++、macOS clang++、Windows MSVC |
 | 架构 | x86-64 / arm64 / ppc64 为 128 B 分离，s390x 为 256 B，其余 64 B；可用 `-DSPSC_SPATE_SEPARATION=<字节数>` 覆盖 |
-| 异常 | 默认开启；`-DSPSC_SPATE_NO_EXCEPTIONS`（或 `xmake f --no_exceptions=y`）把唯一的 `throw` 换成 `std::abort()`，因此也能在 `-fno-exceptions` 下编译 |
 | 冷路径 | `refill()` 为 `noinline`；可在包含头文件前用 `-DSPSC_SPATE_NOINLINE=<属性>` 覆盖 |
-| 对齐 | 缓冲区按 `max(alignof(T), 64)` 对齐分配；对象本身为 `alignas(SPSC_SPATE_SEPARATION)` |
+| 对齐 | 缓冲区内联在对象里，按 `max(alignof(T), 64)` 对齐；对象本身为 `alignas(SPSC_SPATE_SEPARATION)` |
+| 预取 | `SPSC_SPATE_PREFETCH`（默认 1）给 `read`/`drain`/`write` 加一次缓存行预取；设为 0 关闭 |
 
 ## 10. 数据来源与测量条件
 

@@ -113,6 +113,43 @@
 #    endif
 #endif
 
+// 批量搬运前的缓存行预取。设为 0 可关闭；对 memcpy 路径收益有限，
+// 主要作用是掩盖消费者首次读取窗口、以及非平凡类型逐元素搬运的延迟。
+#ifndef SPSC_SPATE_PREFETCH
+#    define SPSC_SPATE_PREFETCH 1
+#endif
+
+#if SPSC_SPATE_PREFETCH
+#    if defined(_MSC_VER)
+#        include <intrin.h>
+#        define SPSC_SPATE_PREFETCH_LINE(p) \
+            _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T0)
+#    elif defined(__GNUC__) || defined(__clang__)
+#        define SPSC_SPATE_PREFETCH_LINE(p) \
+            __builtin_prefetch(static_cast<const void*>(p), 0, 3)
+#    else
+#        define SPSC_SPATE_PREFETCH_LINE(p) ((void)0)
+#    endif
+#else
+#    define SPSC_SPATE_PREFETCH_LINE(p) ((void)0)
+#endif
+
+// 批量源/目的指针：契约上不与环形缓冲区重叠（见 copy_in/copy_out 注释）。
+#if defined(_MSC_VER)
+#    define SPSC_SPATE_RESTRICT __restrict
+#elif defined(__GNUC__) || defined(__clang__)
+#    define SPSC_SPATE_RESTRICT __restrict__
+#else
+#    define SPSC_SPATE_RESTRICT
+#endif
+
+// 冷路径标记：把 refill 排到热路径代码之外。
+#if defined(__GNUC__) || defined(__clang__)
+#    define SPSC_SPATE_COLD __attribute__((cold))
+#else
+#    define SPSC_SPATE_COLD
+#endif
+
 namespace spsc {
 
 using spate_size_type = std::size_t;
@@ -170,6 +207,8 @@ public:
     using value_type = T;
     using size_type = spate_size_type;
     using storage_type = detail::ring_storage<T, N>;
+    static_assert(std::atomic<size_type>::is_always_lock_free,
+                  "spsc::spate<T, N>: size_type atomics must be lock-free");
 
     // 容量、存储都在编译期确定：缓冲区内联在对象里，零堆分配。
     spate() : storage_{} {}
@@ -211,6 +250,7 @@ public:
     // 批量写入，返回实际写入数量（0..min(n, capacity)）。仍然需要 flush()。
     size_type write(const T* src, size_type n) noexcept {
         if (n == 0) [[unlikely]] return 0;
+        SPSC_SPATE_PREFETCH_LINE(src);
         // 快路径：当前窗口一次装得下（绝大多数批次都是这种情况）。
         if (n <= plimit_ - pcursor_) [[likely]] {
             copy_in(src, n);
@@ -311,11 +351,13 @@ public:
         const size_type avail = cwindow_ - ccursor_;
         if (n <= avail) {
             if (n == 0) return 0;
+            SPSC_SPATE_PREFETCH_LINE(storage_.buf() + (ccursor_ & storage_.mask));
             copy_out(dst, n);
             ccursor_ += n;
             return n;
         }
         if (avail == 0) return 0;
+        SPSC_SPATE_PREFETCH_LINE(storage_.buf() + (ccursor_ & storage_.mask));
         copy_out(dst, avail);
         ccursor_ += avail;
         return avail;
@@ -334,6 +376,7 @@ public:
             return 0;
         }
         const size_type k = n < avail ? n : avail;
+        SPSC_SPATE_PREFETCH_LINE(storage_.buf() + (ccursor_ & storage_.mask));
         copy_out(dst, k);
         ccursor_ += k;
         release();
@@ -417,7 +460,7 @@ private:
         alignof(T) > 64 ? alignof(T) : 64;
 
     // 冷路径：窗口耗尽时重新读取消费者位置，重算可写上界。
-    [[nodiscard]] SPSC_SPATE_NOINLINE bool refill() noexcept {
+    [[nodiscard]] SPSC_SPATE_NOINLINE SPSC_SPATE_COLD bool refill() noexcept {
         const size_type head = head_.load(std::memory_order_acquire);
         if (pcursor_ - head >= storage_.capacity) return false;   // 环满
         plimit_ = head + storage_.capacity;
@@ -426,7 +469,7 @@ private:
 
     // 环形缓冲的批量搬运必须处理回绕：从 idx 开始的 k 个元素可能在缓冲区
     // 末尾被截断，因此拆成两段。单元素路径用 & storage_.mask 定位，不受影响。
-    void copy_in(const T* src, size_type k) noexcept {
+    void copy_in(const T* SPSC_SPATE_RESTRICT src, size_type k) noexcept {
         const size_type idx = pcursor_ & storage_.mask;
         const size_type first = (storage_.capacity - idx) < k ? (storage_.capacity - idx) : k;
         if constexpr (std::is_trivially_copyable_v<T>) {
@@ -441,7 +484,7 @@ private:
         }
     }
 
-    void copy_out(T* dst, size_type k) noexcept {
+    void copy_out(T* SPSC_SPATE_RESTRICT dst, size_type k) noexcept {
         const size_type idx = ccursor_ & storage_.mask;
         const size_type first = (storage_.capacity - idx) < k ? (storage_.capacity - idx) : k;
         if constexpr (std::is_trivially_copyable_v<T>) {

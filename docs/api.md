@@ -297,15 +297,16 @@ B4/B5 的检出条件值得记一笔：`CAP=2 ROUNDS=2` **检不出来**（`refi
 
 ## 5. 配置宏
 
-两个宏都是编译期的，必须在包含头文件**之前**定义。
+三个宏都是编译期的，必须在包含头文件**之前**定义。
 
 | 宏 | 默认值 | 作用 | 影响的符号 |
 | --- | --- | --- | --- |
 | `SPSC_SPATE_SEPARATION` | `__s390x__` 为 256；`__x86_64__` / `_M_X64` / `__aarch64__` / `_M_ARM64` / `__powerpc64__` 为 128；其余为 64 | 缓存行分离粒度（字节） | 类本体的 `alignas`，以及每个状态分组的起始对齐 |
 | `SPSC_SPATE_NOINLINE` | MSVC 为 `__declspec(noinline)`；GCC/Clang 为 `__attribute__((noinline))`；否则为空 | 禁止内联 | 只作用于私有冷路径 `refill()`，避免把「重算窗口」的代码挤进 `push` 热路径 |
+| `SPSC_SPATE_PREFETCH` | `1`（开启） | 批量路径前的缓存行预取 | `read` / `drain` / `write` 对源/目的首行做一次预取；设为 0 关闭 |
 
 `SPSC_SPATE_SEPARATION` 的实际效果：对象内部被切成 6 个互相独立对齐的块——
-`cap_/mask_/buf_`、`head_`、`tail_`、`flags_`、生产者组（`pcursor_/plimit_/reserved_`）、
+`storage_`、`head_`、`tail_`、`flags_`、生产者组（`pcursor_/plimit_/reserved_`）、
 消费者组（`ccursor_/cwindow_/peeked_/released_`）。在 x86-64（默认 128）上实测
 `sizeof(spsc::spate<int, 8>) == 768`、`alignof == 128`，正好是 6 × 128。
 调小它能省内存，但会让 `head_` 与 `tail_` 落进同一缓存行、彼此冲刷——那正是分离要避免的事。

@@ -12,7 +12,6 @@
 --   xmake run spate_gtest         # 按需构建并运行用例
 --   xmake build spate_gbench spate_dimensions
 --   xmake install -o dist         # 只安装头文件到 dist/include
---   xmake f -c --no_exceptions=y  # 关闭异常路径（无法规整的容量直接 abort）
 
 set_project("spate")
 set_version("0.1.0")
@@ -32,12 +31,6 @@ add_requires("benchmark", {optional = true})
 add_requires("gtest", {optional = true})
 
 -- 库自身的编译开关。
-option("no_exceptions")
-    set_default(false)
-    set_showmenu(true)
-    set_description("禁用 C++ 异常路径，定义 SPSC_SPATE_NO_EXCEPTIONS")
-option_end()
-
 -- 对比基准用到的三个上游库；只 vendored 被 include 的头文件，见 third_party/PATCHES.md。
 local function add_third_party_includes()
     add_includedirs(
@@ -71,9 +64,6 @@ target("spate")
     set_kind("headeronly")
     add_headerfiles("include/(spsc/*.hpp)")
     add_includedirs("include", {public = true})
-    if has_config("no_exceptions") then
-        add_defines("SPSC_SPATE_NO_EXCEPTIONS", {public = true})
-    end
 
 if has_package("gtest") then
     setup_aux_target("spate_gtest", "test/spate_gtest_api.cpp")

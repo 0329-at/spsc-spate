@@ -584,9 +584,9 @@ Five build details:
 | Compilers | GCC, Clang and MSVC in C++23 mode (the header uses `std::bit_ceil`, `std::assume_aligned`, `requires` clauses and `std::construct_at`) |
 | CI | Linux g++ / clang++, macOS clang++, Windows MSVC |
 | Architectures | x86-64 / arm64 / ppc64 use 128 B separation, s390x 256 B, anything else 64 B; override with `-DSPSC_SPATE_SEPARATION=<bytes>` |
-| Exceptions | on by default; `-DSPSC_SPATE_NO_EXCEPTIONS` (or `xmake f --no_exceptions=y`) replaces the single `throw` with `std::abort()`, so the header also builds under `-fno-exceptions` |
 | Cold path | `refill()` is `noinline`; override the attribute with `-DSPSC_SPATE_NOINLINE=<attr>` before including the header |
-| Alignment | the buffer is allocated with `max(alignof(T), 64)` alignment; the object itself is `alignas(SPSC_SPATE_SEPARATION)` |
+| Alignment | the buffer is embedded in the object, aligned to `max(alignof(T), 64)`; the object itself is `alignas(SPSC_SPATE_SEPARATION)` |
+| Prefetch | `SPSC_SPATE_PREFETCH` (default 1) adds a cache-line prefetch to `read`/`drain`/`write`; define it to 0 to disable |
 
 ## 10. Data sources and measurement conditions
 
