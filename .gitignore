@@ -1,20 +1,21 @@
-﻿# 构建产物与工具缓存
-build/
+# 构建产物
+/build/
 .xmake/
-compile_commands.json
-*.exe
-*.pdb
-*.o
-*.obj
 
-# 本地研究资料（论文、对照实现快照、抓取脚本，不入库）
-_research/
-refs/
-third_party/*.zip
-
-# 本地工具缓存 / 记忆索引
+# 编辑器 / 工具缓存
 .clice/
 .memsearch/
+.ccls-cache/
+compile_commands.json
 
-*.bak
-*.tmp
+# 编译中间件
+*.o
+*.obj
+*.exe
+*.pdb
+*.ilk
+
+# 临时基准输出（bench/ 下已归档的 CSV 要保留，不要用全局 *.csv）
+/bench_opt*/
+_smoke/
+/_smoke/

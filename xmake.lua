@@ -1,85 +1,117 @@
 add_rules("mode.debug", "mode.release")
 
-set_toolchains("mingw", { sdk = "F:/mingw64" })
+set_toolchains("mingw")
+set_languages("cxx23")
+set_warnings("all", "extra")
 
-set_languages("c11", "cxx26")
+add_requires("benchmark 1.9.5", {optional = true})
+add_requires("gtest 1.18.0", {configs = {main = true}, optional = true})
+add_requires("mimalloc 3.5.3", {optional = true})
 
-add_rules("plugin.compile_commands.autoupdate")
+target("spsc")
+    set_kind("headeronly")
+    add_headerfiles("include/(**.hpp)")
+    add_includedirs("include", { public = true })
 
--- 依赖目录：默认 F:/xrepo_install（xrepo 布局 <root>/<kind>/<name>/<version>/<hash>），
--- 找不到时回落到 xmake 自己的用户包目录（~/.xmake/packages）。kind: g = gtest。
-local pkg_roots = { "F:/xrepo_install" }
-local localappdata = os.getenv("LOCALAPPDATA")
-if localappdata then
-    table.insert(pkg_roots, path.join(localappdata, ".xmake/packages"))
-end
 
-local function find_pkg(kind, name)
-    for _, root in ipairs(pkg_roots) do
-        for _, ver in ipairs(os.dirs(path.join(root, kind, name, "*"))) do
-            for _, hash in ipairs(os.dirs(path.join(ver, "*"))) do
-                if os.isdir(path.join(hash, "include")) and os.isdir(path.join(hash, "lib")) then
-                    return hash
-                end
-            end
-        end
+target("spsc_compare")
+    set_kind("binary")
+    add_deps("spsc")
+    add_files("bench/compare_bench.cpp")
+    add_packages("mimalloc")
+    add_includedirs(
+        "third_party/SPSCQueue-master/include",
+        "third_party/readerwriterqueue-master",
+        "third_party/LFQueue-master/include")
+    set_optimize("fastest")
+
+target("spsc_matrix")
+    set_kind("binary")
+    add_deps("spsc")
+    add_files("bench/compare_matrix.cpp")
+    add_packages("mimalloc")
+    add_includedirs(
+        "third_party/SPSCQueue-master/include",
+        "third_party/readerwriterqueue-master",
+        "third_party/LFQueue-master/include")
+    set_optimize("fastest")
+
+-- 额外维度的对比基准（元素大小 / 批量扫描 / 宽容量扫描 / 速率失配 / 延迟分位数 /
+-- 亲和性 / 稳定性）。与上面两个 target 相互独立，二进制名 spsc_dimensions。
+target("spsc_dimensions")
+    set_kind("binary")
+    add_deps("spsc")
+    add_files("bench/compare_dimensions.cpp")
+    add_packages("mimalloc")
+    add_includedirs(
+        "third_party/SPSCQueue-master/include",
+        "third_party/readerwriterqueue-master",
+        "third_party/LFQueue-master/include")
+    set_optimize("fastest")
+
+-- 回归测试：单一对象吞吐优先队列（yring 风格批量 flush/prefetch）。
+-- `xmake build spsc_yring_test && xmake run spsc_yring_test`，失败即非 0 退出。
+target("spsc_yring_test")
+    set_kind("binary")
+    add_deps("spsc")
+    add_files("test/yring_test.cpp")
+    add_includedirs("include")
+    set_optimize("fastest")
+    add_cxflags("-Wall", "-Wextra")
+    if is_plat("linux") then
+        add_syslinks("pthread")
     end
+
+-- 本机 xmake 包缓存里已有预编译的 gtest / benchmark，但从源码重装会失败
+-- （缺 Visual Studio）。这里直接引用已安装的产物，避免触发重装。
+local function _pkg_dir(root)
+    local dirs = os.dirs(root .. "/*")
+    if dirs and #dirs > 0 then return dirs[1] end
     return nil
 end
+local _base = path.join(os.getenv("LOCALAPPDATA") or (os.getenv("USERPROFILE") .. "/AppData/Local"), ".xmake/packages")
+local _gtest = _pkg_dir(_base .. "/g/gtest/v1.18.0")
+local _bench = _pkg_dir(_base .. "/b/benchmark/v1.9.5")
 
-local gtest_dir = find_pkg("g", "gtest")
-if not gtest_dir then
-    raise("找不到 gtest：把包装到 F:/xrepo_install，或设置 LOCALAPPDATA 下的 .xmake/packages")
-end
-
--- GoogleTest 套件：核心语义 / 生命周期 / 容量 / 分配器 / 并发完整性
-target("frb_test")
+-- yring 的 Google Benchmark 多角度对比（批量扫描 / 元素大小 / 容量扫描 /
+-- 零拷贝 vs 拷贝 / 单元素往返延迟 / 生产消费速率失配 / 稳定性）。
+-- 与 spsc_yring_gtest 一样，直接引用 xmake 包缓存里已装好的 benchmark 1.9.5
+-- 产物：`add_packages("benchmark")` 会触发从源码重装（缺 Visual Studio）而失败。
+-- `xmake build -y spsc_yring_gbench && xmake run spsc_yring_gbench --benchmark_filter=Bulk`
+target("spsc_yring_gbench")
     set_kind("binary")
-    add_files("src/test/*.cpp")
-    add_includedirs("src")
-    add_includedirs(path.join(gtest_dir, "include"))
-    add_linkdirs(path.join(gtest_dir, "lib"))
-    add_links("gtest", "gtest_main")
-    add_defines("GTEST_HAS_PTHREAD=0")
-    add_cxflags("-freflection", { force = true })
-    add_cxflags("-Wall", "-Wextra", "-Wno-unused-parameter")
-    add_ldflags("-pthread", "-lstdc++exp", { force = true })
-    add_syslinks("winmm", "shlwapi")
-    if is_mode("release") then
-        set_optimize("fastest")
-        add_cxflags("-march=native")
+    add_deps("spsc")
+    add_files("bench/yring_gbench.cpp")
+    add_includedirs(
+        "include",
+        "third_party/SPSCQueue-master/include",
+        "third_party/readerwriterqueue-master",
+        "third_party/LFQueue-master/include")
+    add_defines("BENCHMARK_STATIC_DEFINE")
+    if _bench then
+        add_includedirs(_bench .. "/include")
+        add_linkdirs(_bench .. "/lib")
+        add_links("benchmark_main", "benchmark")
+        add_syslinks("shlwapi")
     end
+    set_optimize("fastest")
 
--- 基准：单条吞吐 / 容量扫描 / 载荷扫描 / 往返时延，对照 rigtorp 与 moodycamel。
--- 自带 main，不依赖 Google Benchmark。
-target("frb_bench")
+-- gtest 版 API 正确性测试：按公开 API 分组（Capacity / Visibility / Bounds /
+-- Wrap / Bulk / ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），
+-- 每组都含正常路径与边界，并独立断言 flush 可见性 / 窗口快照 / release 复用 /
+-- 未 flush 不可读 这四类不变量。
+-- `xmake build -y spsc_yring_gtest && xmake run spsc_yring_gtest`。
+target("spsc_yring_gtest")
     set_kind("binary")
-    add_files("src/bench/*.cpp")
-    add_includedirs("src")
-    add_includedirs("third_party/SPSCQueue-master/include")
-    add_includedirs("third_party/readerwriterqueue-master")
-    add_cxflags("-freflection", { force = true })
-    add_cxflags("-Wall", "-Wextra", "-Wno-unused-parameter")
-    add_ldflags("-pthread", "-lstdc++exp", { force = true })
-    add_syslinks("winmm", "shlwapi")
-    if is_mode("release") then
-        set_optimize("fastest")
-        add_cxflags("-march=native")
+    add_deps("spsc")
+    add_files("test/yring_gtest_api.cpp")
+    add_includedirs("include")
+    if _gtest then
+        add_includedirs(_gtest .. "/include")
+        add_linkdirs(_gtest .. "/lib")
+        add_links("gtest_main", "gtest")
     end
-
--- 示例程序：examples/*.cpp 每个文件一个可执行 target（frb_example_01 … frb_example_10）。
-for _, file in ipairs(os.files("examples/*.cpp")) do
-    local base = path.basename(file)
-    local name = base:match("^(%d+)") or base
-    target("frb_example_" .. name)
-        set_kind("binary")
-        add_files(file)
-        add_includedirs("src")
-        add_cxflags("-freflection", { force = true })
-        add_cxflags("-Wall", "-Wextra", "-Wno-unused-parameter")
-        add_ldflags("-pthread", "-lstdc++exp", { force = true })
-        if is_mode("release") then
-            set_optimize("fastest")
-            add_cxflags("-march=native")
-        end
-end
+    set_optimize("fastest")
+    if is_plat("linux") then
+        add_syslinks("pthread")
+    end
