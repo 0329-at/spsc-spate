@@ -523,8 +523,7 @@ GenMC report `Non-atomic race` or an assertion violation. All 7 injected defects
 
 Details:
 
- - [`formal/genmc/README.md`](formal/genmc/README.md) — the protocol model, the paper proof of the six invariants, the case matrix and the negative controls
- - [`formal/genmc/README_bulk.md`](formal/genmc/README_bulk.md) — the batch and zero-copy extensions, including why "truncate at the end of the buffer" is a correctness precondition
+ - [`formal/genmc/README.md`](formal/genmc/README.md) — the protocol model, the paper proof of the six invariants, the case matrices (including the batch and zero-copy paths) and the negative controls
 
 ### 8.2 GoogleTest: 83 test cases
 
@@ -602,6 +601,7 @@ Five build details:
 | Item | Support |
 | --- | --- |
 | Compilers | GCC, Clang and MSVC in C++23 mode (the header uses `std::bit_ceil`, `std::assume_aligned`, `requires` clauses and `std::construct_at`) |
+| CI | Linux g++ / clang++, macOS clang++, Windows MSVC |
 | Architectures | x86-64 / arm64 / ppc64 use 128 B separation, s390x 256 B, anything else 64 B; override with `-DSPSC_SPATE_SEPARATION=<bytes>` |
 | Exceptions | on by default; `-DSPSC_SPATE_NO_EXCEPTIONS` (or `xmake f --no_exceptions=y`) replaces the single `throw` with `std::abort()`, so the header also builds under `-fno-exceptions` |
 | Cold path | `refill()` is `noinline`; override the attribute with `-DSPSC_SPATE_NOINLINE=<attr>` before including the header |
@@ -616,7 +616,7 @@ Every number in this document has a source; there are no estimates:
 | the 0.17 ns / 3.9 ns cost breakdown, `+35%` (37→55 ns), `cap=256` 2.6–4.4 ns, `cap=4096` ~0.6 ns, zero-copy 1.9×/1.5×/1.2× | measurements recorded in the header comment of `include/spsc/spate.hpp` |
 | all tables in 5.3 / 5.4 / section 2 (Bulk, Cap, ZC, Rtt) | `bench/spate_gbench.cpp` (commands below), `manual_time`, `min_time=0.15 s` per group, taking the `ns_per_elem` / `ns_per_rtt` reported by gbench |
 | cross-check of every table on the multi-dimension suite | `bench/results_dimensions.csv` (4-round medians) and `bench/results_dimensions_raw.csv` (per-round values), both from `bench/compare_dimensions.cpp` |
-| GenMC execution counts | the case matrices in `formal/genmc/README.md`, `formal/genmc/README_bulk.md` |
+| GenMC execution counts | the case matrices in `formal/genmc/README.md` |
 | 83 test cases / 11 suites | the actual output of `xmake run spate_gtest` (`83 tests from 11 test suites ran`, `[  PASSED  ] 83 tests`) |
 
 ```sh

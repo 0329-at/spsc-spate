@@ -1,5 +1,5 @@
 ﻿#!/bin/sh
-# run_all.sh -- spate 三游标批量协议的 GenMC 完整验证集
+# run_all.sh -- spate GenMC 验证集：主协议 / 自旋 / 不变量 / 阴性对照（32 个用例）
 # 在容器内执行： sh /root/work/spate/run_all.sh
 # 每个用例 120s 硬超时，避免个别状态空间爆炸的配置卡住整轮；
 # 全部原始输出追加写入 logs/all.log（同时回显到 stdout）。
@@ -28,6 +28,7 @@ echo "GenMC version:" | tee -a "$LOG"
 $G --version 2>&1 | tee -a "$LOG"
 echo | tee -a "$LOG"
 
+# ---- 主协议：CAP × ROUNDS × BATCH ----
 run "A01 C2R2B1 driver"  -DCAP=2 -DROUNDS=2 -DBATCH=1 sp_driver.cpp
 run "A02 C2R3B1 driver"  -DCAP=2 -DROUNDS=3 -DBATCH=1 sp_driver.cpp
 run "A03 C2R4B1 driver"  -DCAP=2 -DROUNDS=4 -DBATCH=1 sp_driver.cpp
@@ -41,9 +42,11 @@ run "A10 C4R3B2 driver"  -DCAP=4 -DROUNDS=3 -DBATCH=2 sp_driver.cpp
 run "A11 C4R4B2 driver"  -DCAP=4 -DROUNDS=4 -DBATCH=2 sp_driver.cpp
 run "A12 C2R4B2 driver"  -DCAP=2 -DROUNDS=4 -DBATCH=2 sp_driver.cpp
 
+# ---- 自旋加强 ----
 run "S01 C2R2B1 spin"    -DCAP=2 -DROUNDS=2 -DBATCH=1 sp_spin.cpp
 run "S02 C4R2B1 spin"    -DCAP=4 -DROUNDS=2 -DBATCH=1 sp_spin.cpp
 
+# ---- 六条不变量 ----
 run "I1a inv1 C2 noflush" -DCAP=2 -DROUNDS=2 sc_inv1_noflush.cpp
 run "I1b inv1 C4 noflush" -DCAP=4 -DROUNDS=3 sc_inv1_noflush.cpp
 run "I2a inv2 C2 snapshot" -DCAP=2 -DROUNDS=2 sc_inv2_snapshot.cpp

@@ -8,7 +8,7 @@
 | 头文件 | [`include/spsc/spate.hpp`](../include/spsc/spate.hpp) |
 | 命名空间 | `spsc` |
 | 语言标准 | **C++23**（`std::bit_ceil`、`std::assume_aligned`、`requires`、`std::construct_at`） |
-| 形式化验证记录 | [`formal/genmc/README.md`](../formal/genmc/README.md)、[`formal/genmc/README_bulk.md`](../formal/genmc/README_bulk.md) |
+| 形式化验证记录 | [`formal/genmc/README.md`](../formal/genmc/README.md)（含批量与零拷贝路径） |
 | 行为测试 | [`test/spate_gtest_api.cpp`](../test/spate_gtest_api.cpp)（83 个用例） |
 | 可运行示例 | [`examples/quickstart.cpp`](../examples/quickstart.cpp)、[`examples/patterns.cpp`](../examples/patterns.cpp) |
 
@@ -1761,9 +1761,7 @@ void demo_size_approx() {
 
 ## 11. 与 GenMC 验证的对应关系
 
-本节把文档里的每条语义映射到已被机器穷举验证的不变量。验证细节与原始日志见
-[`formal/genmc/README.md`](../formal/genmc/README.md) 与
-[`formal/genmc/README_bulk.md`](../formal/genmc/README_bulk.md)。
+本节把文档里的每条语义映射到已被机器穷举验证的不变量。验证细节见 [`formal/genmc/README.md`](../formal/genmc/README.md)。
 
 ### 11.1 单元素与批量协议（`README.md`，6 条不变量）
 
@@ -1777,14 +1775,14 @@ void demo_size_approx() {
 | `ccursor_ < cwindow_` 只指向已 flush 的元素，故 FIFO、无丢失、无重复 | **I5 无丢失** | `sc_inv5_noloss.cpp`（I5a/I5b）；自旋驱动 S01/S02（7140 / 50116 个执行） | B2 |
 | 四条 release/acquire 两两配对（E1、E2） | **I6 无数据竞争 + 配对** | `sc_inv6_sync.cpp`；全部正确性用例输出 `No errors were detected` | B1/B3/B4/B5/B6 |
 
-### 11.2 批量搬运与零拷贝（`README_bulk.md`）
+### 11.2 批量搬运与零拷贝
 
-| 本文的语义 | 验证方式 | 反例工程 |
+| 本文的语义 | 验证方式 | 阴性对照 |
 | --- | --- | --- |
 | `write` / `read` 的回绕处理（`(cursor + i) & mask` 等价于两段拷贝） | `sp_bulk_driver.cpp`，6 组 CAP × ROUNDS × BATCH 共 7,397 个完整执行，无断言失败、无竞争 | `SPATE_BUG_NO_TRUNCATE` → `Non-atomic race` |
 | `reserve` / `peek` 返回的区间**不跨缓冲区末尾** | 同上（模型断言「返回区间不跨末尾」） | 同上——这条反例正是「截断不是可选优化，而是正确性前提」的证据 |
 | `commit` / `advance` 只推进游标，不发布也不释放 | 同上（模型里 `commit`/`advance` 不改 `tail_` / `head_`） | — |
-| `fill` ≡ `write` + `flush`、`drain` ≡ `prefetch` + `read` + `release` | 由组成操作的不变量覆盖（`README_bulk.md` 末节说明未单独做反例） | — |
+| `fill` ≡ `write` + `flush`、`drain` ≡ `prefetch` + `read` + `release` | 由组成操作的不变量覆盖（见 `formal/genmc/README.md` §2.4 末段） | — |
 
 ### 11.3 未建模但已用其他手段覆盖的部分
 

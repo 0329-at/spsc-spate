@@ -492,8 +492,7 @@ if (q.push(v)) { q.flush(); }       // 只有真的写入了才发布
 
 细节：
 
- - [`formal/genmc/README.md`](formal/genmc/README.md) — 协议模型、六条不变量的纸面证明、用例矩阵与阴性对照
- - [`formal/genmc/README_bulk.md`](formal/genmc/README_bulk.md) — 批量与零拷贝扩展，含「按缓冲区末尾截断是正确性前提」的论证
+ - [`formal/genmc/README.md`](formal/genmc/README.md) — 协议模型、六条不变量的纸面证明、用例矩阵（含批量与零拷贝路径）与阴性对照
 
 ### 8.2 GoogleTest：83 个用例
 
@@ -567,6 +566,7 @@ xmake run spate_patterns
 | 项 | 说明 |
 | --- | --- |
 | 编译器 | C++23 模式下的 GCC、Clang、MSVC（头文件用到 `std::bit_ceil`、`std::assume_aligned`、`requires` 子句与 `std::construct_at`） |
+| CI | Linux g++ / clang++、macOS clang++、Windows MSVC |
 | 架构 | x86-64 / arm64 / ppc64 为 128 B 分离，s390x 为 256 B，其余 64 B；可用 `-DSPSC_SPATE_SEPARATION=<字节数>` 覆盖 |
 | 异常 | 默认开启；`-DSPSC_SPATE_NO_EXCEPTIONS`（或 `xmake f --no_exceptions=y`）把唯一的 `throw` 换成 `std::abort()`，因此也能在 `-fno-exceptions` 下编译 |
 | 冷路径 | `refill()` 为 `noinline`；可在包含头文件前用 `-DSPSC_SPATE_NOINLINE=<属性>` 覆盖 |
@@ -581,7 +581,7 @@ xmake run spate_patterns
 | 0.17 ns / 3.9 ns 成本分解、`+35%`（37→55 ns）、`cap=256` 2.6–4.4 ns、`cap=4096` ~0.6 ns、零拷贝 1.9×/1.5×/1.2× | `include/spsc/spate.hpp` 头部注释记录的实测 |
 | 5.3 / 5.4 / 2 节所有表格（Bulk、Cap、ZC、Rtt） | `bench/spate_gbench.cpp`（命令见下），`manual_time`，每组 `min_time=0.15 s`，取 gbench 上报的 `ns_per_elem` / `ns_per_rtt` |
 | 全部表格在多维度套件上的交叉校验 | `bench/results_dimensions.csv`（4 轮中位数）与 `bench/results_dimensions_raw.csv`（逐轮原始值），均来自 `bench/compare_dimensions.cpp` |
-| GenMC 执行数 | `formal/genmc/README.md`、`README_bulk.md` 的用例矩阵 |
+| GenMC 执行数 | `formal/genmc/README.md` 的用例矩阵 |
 | 83 用例 / 11 个 suite | `xmake run spate_gtest` 的实际输出（`83 tests from 11 test suites ran`、`[  PASSED  ] 83 tests`） |
 
 ```sh

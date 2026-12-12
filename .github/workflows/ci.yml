@@ -67,3 +67,22 @@ jobs:
           /tmp/quickstart
           clang++ -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/patterns.cpp -o /tmp/patterns
           /tmp/patterns
+
+  windows:
+    name: Windows / MSVC
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: Configure
+        run: xmake f -c -y -m release --toolchain=msvc
+      - name: Build (library, tests, examples)
+        run: xmake build -y spate_gtest spate_quickstart spate_patterns
+      - name: Unit tests
+        run: xmake run spate_gtest
+      - name: Examples
+        run: |
+          xmake run spate_quickstart
+          xmake run spate_patterns
