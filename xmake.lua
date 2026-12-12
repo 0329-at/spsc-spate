@@ -57,10 +57,13 @@ local function setup_aux_target(name, file)
         if is_plat("linux") then
             add_syslinks("pthread")
         end
-        -- <print> 的终端后端在 libstdc++exp 里（GCC 13+）；macOS 的 libc++ 与 MSVC 自带。
-        -- MinGW 显式指定 --toolchain=mingw；MSVC 不加这个 GNU 专有库。
+        
         if is_plat("linux") or (is_plat("windows") and is_config("toolchain", "mingw")) then
             add_ldflags("-lstdc++exp")
+        end
+        -- MSVC 会对 alignas 成员的填充报 C4324（这正是我们想要的布局），降到噪声以下。
+        if is_config("toolchain", "msvc") then
+            add_cxflags("/wd4324")
         end
 end
 

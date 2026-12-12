@@ -84,17 +84,21 @@ jobs:
       - name: Build examples
         shell: pwsh
         run: |
-          xmake build -y spate_quickstart spate_patterns 2>&1 | Tee-Object build-examples.log
+          xmake build -y spate_quickstart spate_patterns *> build-examples.log
           if ($LASTEXITCODE -ne 0) {
-            Get-Content build-examples.log -Tail 40 | ForEach-Object { Write-Host "::error::$_" }
+            $hits = Select-String -Path build-examples.log -Pattern 'error|fatal C|not found' | Select-Object -First 20
+            if ($hits) { $hits | ForEach-Object { Write-Host "::error::$($_.Line)" } }
+            else { Get-Content build-examples.log -Tail 40 | ForEach-Object { Write-Host "::error::$_" } }
             exit 1
           }
       - name: Build tests
         shell: pwsh
         run: |
-          xmake build -y spate_gtest 2>&1 | Tee-Object build-gtest.log
+          xmake build -y spate_gtest *> build-gtest.log
           if ($LASTEXITCODE -ne 0) {
-            Get-Content build-gtest.log -Tail 60 | ForEach-Object { Write-Host "::error::$_" }
+            $hits = Select-String -Path build-gtest.log -Pattern 'error|fatal C|not found' | Select-Object -First 20
+            if ($hits) { $hits | ForEach-Object { Write-Host "::error::$($_.Line)" } }
+            else { Get-Content build-gtest.log -Tail 40 | ForEach-Object { Write-Host "::error::$_" } }
             exit 1
           }
       - name: Unit tests
