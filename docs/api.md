@@ -1,4 +1,4 @@
-﻿**语言**：本文档目前只有简体中文版，英文版暂未提供（an English version is not available yet）。
+**语言**：本文档目前只有简体中文版，英文版暂未提供（an English version is not available yet）。
 
 # `spsc::spate<T>` API 参考
 
@@ -8,7 +8,7 @@
 | 命名空间 | `spsc` |
 | 语言标准 | **C++23**（`std::bit_ceil`、`std::assume_aligned`、`requires`、`std::construct_at`） |
 | 形式化验证记录 | [`formal/genmc/README.md`](../formal/genmc/README.md)、[`formal/genmc/README_bulk.md`](../formal/genmc/README_bulk.md) |
-| 行为测试 | [`test/spate_gtest_api.cpp`](../test/spate_gtest_api.cpp)（83 个用例） |
+| 行为测试 | [`test/spate_gtest_api.cpp`](../test/spate_gtest_api.cpp)（84 个用例） |
 
 `spsc::spate<T>` 是一个**吞吐优先**的有界单生产者/单消费者（SPSC）环形队列，以单一对象
 （不是两端各自持有句柄）的形式存在。它的核心设计是把跨核同步的成本从「每元素一次」
@@ -1867,7 +1867,7 @@ void demo_size_approx() {
 ### 13.3 本文档的校验方式
 
 - 所有结论逐条由 [`include/spsc/spate.hpp`](../include/spsc/spate.hpp) 的代码推出，未做推测；
-- 所有 `cpp` 示例片段都被抽取出来，以 `g++ 16.2 -std=c++20 -Wall -Wextra -Werror` 编译通过；
+- 所有 `cpp` 示例片段都被抽取出来，以 `g++ 16.2 -std=c++23 -Wall -Wextra -Werror` 编译通过；
 - `SPSC_NO_EXCEPTIONS` 路径以 `-DSPSC_NO_EXCEPTIONS -fno-exceptions` 单独编译并运行验证（非法容量 → 进程终止）；
 - 行为断言（`empty`/`available`/`prefetch` 返回值、`peek` 的惰性开窗、`drain` 空窗口仍 `release`、
   `reserve` 覆盖 `reserved_`、`size_approx` 忽略未 flush 与未 release、`~spate` 销毁未消费元素）

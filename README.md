@@ -1,4 +1,4 @@
-﻿[简体中文](README.zh-CN.md) | English
+[简体中文](README.zh-CN.md) | English
 
 # spsc::spate
 
@@ -485,13 +485,13 @@ classes of invariants are each asserted by their own cases:
 | I3 the producer can only reuse slots after `release` | `prefetch`/`pop` themselves do not return space |
 | I4 unflushed data is unreadable at any moment | includes "appending writes while a window is already open" |
 
-### 8.3 Regression test: 400,089 assertions
+### 8.3 Regression test: 400,103 assertions
 
 `test/spate_test.cpp` is a differential regression that does not use an assertion framework: 7 groups of
 functional cases (capacity admission / flush visibility / full-empty boundaries / wrap-around / bulk
 transfer / lifetime / close) + zero-copy bulk + randomized differential testing with 2 seeds (against
 `std::deque`, covering wrap-around and partial success) + 4 groups of two-thread high-volume runs (batch
-1/8/64/1024, up to 2 million elements), printing `400089 checks, 0 failures`.
+1/8/64/1024, up to 2 million elements), printing `400103 checks, 0 failures`.
 
 ## 9. Build, test, and benchmarks
 
@@ -502,7 +502,7 @@ xmake build -y spsc_spate_gtest spsc_spate_test spsc_spate_gbench
 # the 83 API correctness cases (on the order of 0.1 s)
 xmake run spsc_spate_gtest
 
-# the 400,089-assertion regression (includes the two-thread stress run, also on the order of 0.1 s)
+# the 400,103-assertion regression (includes the two-thread stress run, also on the order of 0.1 s)
 xmake run spsc_spate_test
 
 # seven benchmark groups, filtered as needed
@@ -526,10 +526,10 @@ The seven angles of the benchmark (one `BENCHMARK` group each, selectable by pre
 
 Two build details:
 
-1. **gtest / benchmark reference the artifacts already installed in the xmake package cache directly**;
-   do not change them back to `add_packages("gtest")` / `add_packages("benchmark")` — that triggers a
-   reinstall from source, which fails on a machine without Visual Studio. `_gtest` / `_bench` in
-   `xmake.lua` do exactly this.
+1. **gtest / benchmark are optional dependencies.** If `has_package("gtest")` / `has_package("benchmark")`
+   is false, `xmake.lua` simply skips the `spsc_spate_gtest` and `spsc_spate_gbench` targets — the
+   library itself and `spsc_spate_test` still build and run. Install them with `xmake require gtest benchmark`
+   (needs MSVC, or a system-wide gtest/benchmark for your toolchain).
 2. The fairness conventions of the benchmark are written in the header of `bench/spate_gbench.cpp`: the
    two end threads are reused across iterations, the window boundary uses a gen-counter handshake of
    `release`/`acquire` (thread creation is not counted), three threads are pinned to three different
@@ -547,7 +547,7 @@ Every number in this document has a source; there are no estimates:
 | all tables in 5.3 / 5.4 / section 2 (Bulk, Cap, ZC, Rtt) | `bench/spate_gbench.cpp` re-run on this machine when this document was written (commands below), `manual_time`, `min_time=0.15 s` per group, taking the `ns_per_elem` / `ns_per_rtt` reported by gbench |
 | historical cross-checks (same magnitude, different absolute values) | `bench/results_dimensions.csv`, `bench/results_dimensions.csv` (the multi-dimension suite of `bench/compare_dimensions.cpp`, median of 4 rounds) |
 | GenMC execution counts | the case matrices in `formal/genmc/README.md`, `formal/genmc/README_bulk.md` |
-| 83 cases / 400,089 assertions | the actual output of `xmake run spsc_spate_gtest`, `xmake run spsc_spate_test` |
+| 84 cases / 400,103 assertions | the actual output of `xmake run spsc_spate_gtest`, `xmake run spsc_spate_test` |
 
 ```sh
 xmake run spsc_spate_gbench --benchmark_filter='Bulk/|Cap/'

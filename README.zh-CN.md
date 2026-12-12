@@ -1,4 +1,4 @@
-﻿[简体中文](README.zh-CN.md) | English
+[简体中文](README.zh-CN.md) | English
 
 # spsc::spate
 
@@ -452,12 +452,12 @@ ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite
 | I3 `release` 之后生产者才能复用槽位 | `prefetch`/`pop` 本身不归还空间 |
 | I4 未 `flush` 的数据任何时刻都读不到 | 含「已有窗口打开时追加写入」 |
 
-### 8.3 回归测试：400,089 条断言
+### 8.3 回归测试：400,103 条断言
 
 `test/spate_test.cpp` 是不用断言框架的差分回归：7 组功能用例（容量准入 / flush 可见性 / 满空边界 /
 回绕 / 批量搬运 / 生命周期 / close）+ 零拷贝批量 + 2 个种子的随机化差分（对照 `std::deque`，
 覆盖回绕与部分成功）+ 4 组双线程大流量（batch 1/8/64/1024，最大 200 万元素），输出
-`400089 checks, 0 failures`。
+`400103 checks, 0 failures`。
 
 ## 9. 构建、测试与基准
 
@@ -468,7 +468,7 @@ xmake build -y spsc_spate_gtest spsc_spate_test spsc_spate_gbench
 # 83 个 API 正确性用例（0.1 s 量级）
 xmake run spsc_spate_gtest
 
-# 400,089 条断言的回归（含双线程压测，同样 0.1 s 量级）
+# 400,103 条断言的回归（含双线程压测，同样 0.1 s 量级）
 xmake run spsc_spate_test
 
 # 七组基准，按需筛选
@@ -491,9 +491,10 @@ xmake run spsc_spate_gbench --benchmark_filter=Cap
 
 两个构建细节：
 
-1. **gtest / benchmark 直接引用 xmake 包缓存里已装好的产物**，不要改回 `add_packages("gtest")` /
-   `add_packages("benchmark")`——那会触发从源码重装，本机缺 Visual Studio 会失败。
-   `xmake.lua` 里的 `_gtest` / `_bench` 就是干这个的。
+1. **gtest / benchmark 是可选依赖。** `has_package("gtest")` / `has_package("benchmark")` 为假时，
+   `xmake.lua` 会跳过 `spsc_spate_gtest` 与 `spsc_spate_gbench` 两个 target —— 库本身和
+   `spsc_spate_test` 照常构建运行。安装方法：`xmake require gtest benchmark`（需要 MSVC，
+   或为你的工具链准备系统级 gtest/benchmark）。
 2. 基准的公平性约定写在 `bench/spate_gbench.cpp` 文件头：两端线程跨 iteration 复用、
    窗口边界用 `release`/`acquire` 的 gen 计数器握手（不计线程创建开销）、三线程绑三个
    不同物理核、每个 benchmark 先跑一次 4096 元素的校验窗口（`verify_errors` 计数器）。
@@ -509,7 +510,7 @@ xmake run spsc_spate_gbench --benchmark_filter=Cap
 | 5.3 / 5.4 / 2 节所有表格（Bulk、Cap、ZC、Rtt） | 本文档写作时在本机重跑 `bench/spate_gbench.cpp`（命令见下），`manual_time`，每组 `min_time=0.15 s`，取 gbench 上报的 `ns_per_elem` / `ns_per_rtt` |
 | 历史交叉校验（量级一致、绝对值不同） | `bench/results_dimensions.csv`、`bench/results_dimensions.csv`（`bench/compare_dimensions.cpp` 的多维度套件，4 轮中位数） |
 | GenMC 执行数 | `formal/genmc/README.md`、`README_bulk.md` 的用例矩阵 |
-| 83 用例 / 400,089 断言 | `xmake run spsc_spate_gtest`、`xmake run spsc_spate_test` 的实际输出 |
+| 84 用例 / 400,103 断言 | `xmake run spsc_spate_gtest`、`xmake run spsc_spate_test` 的实际输出 |
 
 ```sh
 xmake run spsc_spate_gbench --benchmark_filter='Bulk/|Cap/'
