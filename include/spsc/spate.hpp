@@ -85,6 +85,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <stdexcept>
@@ -155,6 +156,16 @@ public:
 #if !defined(SPSC_SPATE_NO_EXCEPTIONS)
             throw std::invalid_argument(
                 "spsc::spate: capacity must be a power of two and at least 2");
+#else
+            std::abort();
+#endif
+        }
+        // 缓冲区大小是 capacity * sizeof(T)；乘法溢出时必须拒绝，否则
+        // ::operator new 会拿到一个回绕后的过小长度（例如回绕成 0）。
+        if (capacity > std::numeric_limits<size_type>::max() / sizeof(T)) {
+#if !defined(SPSC_SPATE_NO_EXCEPTIONS)
+            throw std::length_error(
+                "spsc::spate: capacity * sizeof(T) overflows size_type");
 #else
             std::abort();
 #endif
@@ -254,8 +265,10 @@ public:
     // 只能被 commit 一次（否则写指针会越过已预留区间，破坏与消费者的约定）。
     void commit(size_type k) noexcept
         requires std::is_trivially_copyable_v<T> {
-        assert(k <= reserved_ &&
-               "spsc::spate::commit(): k exceeds the reserved window");
+        if (k > reserved_) [[unlikely]] {
+            assert(false && "spsc::spate::commit(): k exceeds the reserved window");
+            std::abort();
+        }
         reserved_ = 0;
         pcursor_ += k;
     }
@@ -356,8 +369,10 @@ public:
     // 必须与上一次 peek() 配对：k 不得超过它返回的 out_n。
     void advance(size_type k) noexcept
         requires std::is_trivially_copyable_v<T> {
-        assert(k <= peeked_ &&
-               "spsc::spate::advance(): k exceeds the peeked window");
+        if (k > peeked_) [[unlikely]] {
+            assert(false && "spsc::spate::advance(): k exceeds the peeked window");
+            std::abort();
+        }
         peeked_ = 0;
         ccursor_ += k;
     }

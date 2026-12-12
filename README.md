@@ -525,10 +525,10 @@ Details:
 
  - [`formal/genmc/README.md`](formal/genmc/README.md) — the protocol model, the paper proof of the six invariants, the case matrices (including the batch and zero-copy paths) and the negative controls
 
-### 8.2 GoogleTest: 83 test cases
+### 8.2 GoogleTest: 84 test cases
 
 `test/spate_gtest_api.cpp` is grouped by public API (Capacity / Visibility / Bounds / Wrap / Bulk /
-ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded): 11 suites, 83 test cases, and four
+ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded): 11 suites, 84 test cases, and four
 classes of invariants are each asserted by their own cases:
 
 | Invariant | How it is asserted |
@@ -544,7 +544,7 @@ classes of invariants are each asserted by their own cases:
 # install the header-only library (writes dist/include/spsc/spate.hpp)
 xmake install -o dist
 
-# the 83 API correctness cases (on the order of 0.1 s); `xmake run` builds on demand
+# the 84 API correctness cases (on the order of 0.1 s); `xmake run` builds on demand
 xmake run spate_gtest
 
 # seven benchmark groups, filtered as needed (benchmarks stay out of the default build)
@@ -617,7 +617,7 @@ Every number in this document has a source; there are no estimates:
 | all tables in 5.3 / 5.4 / section 2 (Bulk, Cap, ZC, Rtt) | `bench/spate_gbench.cpp` (commands below), `manual_time`, `min_time=0.15 s` per group, taking the `ns_per_elem` / `ns_per_rtt` reported by gbench |
 | cross-check of every table on the multi-dimension suite | `bench/results_dimensions.csv` (4-round medians) and `bench/results_dimensions_raw.csv` (per-round values), both from `bench/compare_dimensions.cpp` |
 | GenMC execution counts | the case matrices in `formal/genmc/README.md` |
-| 83 test cases / 11 suites | the actual output of `xmake run spate_gtest` (`83 tests from 11 test suites ran`, `[  PASSED  ] 83 tests`) |
+| 84 test cases / 11 suites | the actual output of `xmake run spate_gtest` (`84 tests from 11 test suites ran`, `[  PASSED  ] 84 tests`); on Linux/macOS it is 86, adding the two out-of-bounds death tests |
 
 ```sh
 xmake run spate_gbench --benchmark_filter='Bulk/|Cap/'
@@ -685,7 +685,18 @@ g++ -std=c++23 -O2 -Iinclude main.cpp -o app
 
 ### CMake
 
-Vendor the header (for example under `third_party/spate/include`) and expose it as an `INTERFACE` target:
+Install the package once, then consume the exported target:
+
+```sh
+cmake -S . -B build && cmake --install build --prefix /your/prefix
+```
+
+```cmake
+find_package(spate CONFIG REQUIRED)
+target_link_libraries(app PRIVATE spate::spate)
+```
+
+If you prefer vendoring, an `INTERFACE` target works the same way:
 
 ```cmake
 add_library(spate INTERFACE)

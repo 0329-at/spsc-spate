@@ -42,6 +42,12 @@ jobs:
           /tmp/quickstart
           ${{ matrix.cxx }} -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/patterns.cpp -o /tmp/patterns -lstdc++exp
           /tmp/patterns
+      - name: CMake package
+        run: |
+          cmake -S . -B cmake-build -DCMAKE_INSTALL_PREFIX="$PWD/cmake-install"
+          cmake --install cmake-build
+          test -f cmake-install/include/spsc/spate.hpp
+          test -f cmake-install/lib/cmake/spate/spateConfig.cmake
 
   macos:
     name: macOS / clang++
@@ -58,6 +64,45 @@ jobs:
       - name: Unit tests
         run: xmake run spate_gtest
       - name: Examples
+        run: |
+          xmake run spate_quickstart
+          xmake run spate_patterns
+
+  sanitizers:
+    name: Linux / ${{ matrix.sanitizer }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer: [address, undefined, thread]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
+      - name: Configure
+        run: |
+          xmake f -c -y -m debug --toolchain=gcc \
+            --cxflags="-fsanitize=${{ matrix.sanitizer }} -fno-omit-frame-pointer" \
+            --ldflags="-fsanitize=${{ matrix.sanitizer }}"
+      - name: Build tests (ASan/UBSan)
+        if: matrix.sanitizer != 'thread'
+        run: xmake build -y spate_gtest
+      - name: Build examples (TSan)
+        if: matrix.sanitizer == 'thread'
+        run: xmake build -y spate_quickstart spate_patterns
+      - name: Unit tests (ASan/UBSan)
+        if: matrix.sanitizer != 'thread'
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: xmake run spate_gtest --gtest_filter=-ZeroCopy.CommitBeyondReservedAborts:ZeroCopy.AdvanceBeyondPeekedAborts
+      - name: Examples (TSan)
+        if: matrix.sanitizer == 'thread'
+        env:
+          TSAN_OPTIONS: halt_on_error=1
         run: |
           xmake run spate_quickstart
           xmake run spate_patterns

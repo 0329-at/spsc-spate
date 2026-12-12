@@ -181,6 +181,12 @@ TEST(Capacity, NonPowerOfTwoIsRejected) {
     }
 }
 
+// capacity * sizeof(T) 溢出时必须拒绝，否则缓冲区会被分配得过小。
+TEST(Capacity, CapacityTimesElementSizeOverflowIsRejected) {
+    constexpr auto huge = std::size_t{1} << 62;   // 2 的幂；int 时为 2^64，回绕成 0
+    EXPECT_THROW((void)spsc::spate<int>(huge), std::length_error);
+}
+
 TEST(Capacity, RoundUpHelperIsConstexprAndMin2) {
     static_assert(spsc::spate_round_up(0) == 2);
     static_assert(spsc::spate_round_up(1) == 2);
@@ -938,6 +944,32 @@ TEST(ZeroCopy, OnlyAvailableForTriviallyCopyable) {
     static_assert(!HasPeek<spsc::spate<Tracked>>);
     SUCCEED();
 }
+
+// 越界 commit/advance 在 release 下也不能静默破坏协议：直接终止进程。
+// gtest 的死亡测试在 MinGW/Windows 上依赖临时文件，CI 只在 Linux/macOS 跑。
+#if !defined(_WIN32)
+TEST(ZeroCopy, CommitBeyondReservedAborts) {
+    spsc::spate<int> q(8);
+    std::size_t n = 0;
+    int* p = q.reserve(4, n);
+    ASSERT_NE(p, nullptr);
+    EXPECT_DEATH(q.commit(n + 1), "");
+}
+
+TEST(ZeroCopy, AdvanceBeyondPeekedAborts) {
+    spsc::spate<int> q(8);
+    std::size_t n = 0;
+    int* p = q.reserve(4, n);
+    ASSERT_NE(p, nullptr);
+    for (std::size_t i = 0; i < n; ++i) p[i] = static_cast<int>(i);
+    q.commit(n);
+    q.flush();
+    std::size_t m = 0;
+    const int* r = q.peek(m);
+    ASSERT_NE(r, nullptr);
+    EXPECT_DEATH(q.advance(m + 1), "");
+}
+#endif
 
 // ==========================================================================
 // Lifetime：非平凡类型的构造/析构配对

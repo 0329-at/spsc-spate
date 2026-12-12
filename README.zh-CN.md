@@ -494,10 +494,10 @@ if (q.push(v)) { q.flush(); }       // 只有真的写入了才发布
 
  - [`formal/genmc/README.md`](formal/genmc/README.md) — 协议模型、六条不变量的纸面证明、用例矩阵（含批量与零拷贝路径）与阴性对照
 
-### 8.2 GoogleTest：83 个用例
+### 8.2 GoogleTest：84 个用例
 
 `test/spate_gtest_api.cpp` 按公开 API 分组（Capacity / Visibility / Bounds / Wrap / Bulk /
-ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite、83 个用例，
+ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite、84 个用例，
 其中四类不变量各有用例独立断言：
 
 | 不变量 | 断言方式 |
@@ -513,7 +513,7 @@ ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite
 # 安装头文件库（写出 dist/include/spsc/spate.hpp）
 xmake install -o dist
 
-# 83 个 API 正确性用例（0.1 s 量级）；`xmake run` 会自动构建
+# 84 个 API 正确性用例（0.1 s 量级）；`xmake run` 会自动构建
 xmake run spate_gtest
 
 # 七组基准，按需筛选（基准不参与默认构建）
@@ -582,7 +582,7 @@ xmake run spate_patterns
 | 5.3 / 5.4 / 2 节所有表格（Bulk、Cap、ZC、Rtt） | `bench/spate_gbench.cpp`（命令见下），`manual_time`，每组 `min_time=0.15 s`，取 gbench 上报的 `ns_per_elem` / `ns_per_rtt` |
 | 全部表格在多维度套件上的交叉校验 | `bench/results_dimensions.csv`（4 轮中位数）与 `bench/results_dimensions_raw.csv`（逐轮原始值），均来自 `bench/compare_dimensions.cpp` |
 | GenMC 执行数 | `formal/genmc/README.md` 的用例矩阵 |
-| 83 用例 / 11 个 suite | `xmake run spate_gtest` 的实际输出（`83 tests from 11 test suites ran`、`[  PASSED  ] 83 tests`） |
+| 84 用例 / 11 个 suite | `xmake run spate_gtest` 的实际输出（`84 tests from 11 test suites ran`、`[  PASSED  ] 84 tests`）；Linux/macOS 为 86，多出 2 个越界死亡测试 |
 
 ```sh
 xmake run spate_gbench --benchmark_filter='Bulk/|Cap/'
@@ -649,7 +649,18 @@ g++ -std=c++23 -O2 -Iinclude main.cpp -o app
 
 ### CMake
 
-把头文件 vendor 到 `third_party/spate/include`，用 `INTERFACE` target 暴露：
+安装一次包，然后使用导出的 target：
+
+```sh
+cmake -S . -B build && cmake --install build --prefix /your/prefix
+```
+
+```cmake
+find_package(spate CONFIG REQUIRED)
+target_link_libraries(app PRIVATE spate::spate)
+```
+
+如果想直接 vendor，用 `INTERFACE` target 也一样：
 
 ```cmake
 add_library(spate INTERFACE)

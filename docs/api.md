@@ -9,7 +9,7 @@
 | 命名空间 | `spsc` |
 | 语言标准 | **C++23**（`std::bit_ceil`、`std::assume_aligned`、`requires`、`std::construct_at`） |
 | 形式化验证记录 | [`formal/genmc/README.md`](../formal/genmc/README.md)（含批量与零拷贝路径） |
-| 行为测试 | [`test/spate_gtest_api.cpp`](../test/spate_gtest_api.cpp)（83 个用例） |
+| 行为测试 | [`test/spate_gtest_api.cpp`](../test/spate_gtest_api.cpp)（84 个用例；Linux/macOS 另含 2 个越界死亡测试，共 86） |
 | 可运行示例 | [`examples/quickstart.cpp`](../examples/quickstart.cpp)、[`examples/patterns.cpp`](../examples/patterns.cpp) |
 
 `spsc::spate<T>` 是一个**吞吐优先**的有界单生产者/单消费者（SPSC）环形队列，以单一对象
