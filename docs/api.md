@@ -68,7 +68,7 @@ q.flush()        1 release store         q.release()    1 release store
 | 组 | 函数 |
 | --- | --- |
 | 生产者（仅生产线程） | `push`（两次重载）、`write`、`fill`、`reserve`、`commit`、`flush`、`close`、`pending` |
-| 消费者（仅消费线程） | `prefetch`、`pop`、`read`、`drain`、`peek`、`advance`、`release`、`close_from_consumer` |
+| 消费者（仅消费线程） | `prefetch`、`pop`、`read`、`drain`、`peek`、`advance`、`release`、`release_lazy`、`close_from_consumer` |
 | 查询 | `capacity`、`empty`、`available`、`producer_closed`、`consumer_closed`、`size_approx` |
 | 自由符号 | `spate_valid_capacity`、`spsc::spate_size_type`、`spate<T, N>::value_type`、`spate<T, N>::size_type` |
 
@@ -287,9 +287,9 @@ B4/B5 的检出条件值得记一笔：`CAP=2 ROUNDS=2` **检不出来**（`refi
 
 ### 4.3 两个反直觉的成本坑
 
-1. **`flush()` 是无条件的 store，不判断游标有没有动。** 因此「`push` 失败（环满）之后顺手 `flush()`」
-   会往 `tail_` 写一条与消费者正在轮询的行相同的缓存行，把它从别的核上拽回来。头文件里的实测：
-   每个元素从 37 ns 涨到 55 ns（+35%）。失败之后不要 `flush`。
+1. **`flush()` 默认也做了判断。** 只有 `pcursor_` 前进过才 store，所以「`push` 失败（环满）之后顺手 `flush()`」
+   不再冲刷消费者正在轮询的缓存行（`SPSC_SPATE_GUARD_REDUNDANT_FLUSH=0` 可恢复旧行为）。即便如此，
+   失败之后仍不建议 `flush`：省掉一次分支与一次 load 总是更好。
 2. **`release()` 反而做了判断。** 只有 `ccursor_ != released_` 时才 store，消费者空转时反复调用
    `release()` 完全不产生原子操作。这意味着「每轮循环末尾无条件 `release()`」是安全且免费的写法。
 
@@ -303,7 +303,7 @@ B4/B5 的检出条件值得记一笔：`CAP=2 ROUNDS=2` **检不出来**（`refi
 | --- | --- | --- | --- |
 | `SPSC_SPATE_SEPARATION` | `__s390x__` 为 256；`__x86_64__` / `_M_X64` / `__aarch64__` / `_M_ARM64` / `__powerpc64__` 为 128；其余为 64 | 缓存行分离粒度（字节） | 类本体的 `alignas`，以及每个状态分组的起始对齐 |
 | `SPSC_SPATE_NOINLINE` | MSVC 为 `__declspec(noinline)`；GCC/Clang 为 `__attribute__((noinline))`；否则为空 | 禁止内联 | 只作用于私有冷路径 `refill()`，避免把「重算窗口」的代码挤进 `push` 热路径 |
-| `SPSC_SPATE_PREFETCH` | `1`（开启） | 批量路径前的缓存行预取 | `read` / `drain` / `write` 对源/目的首行做一次预取；设为 0 关闭 |
+| `SPSC_SPATE_GUARD_REDUNDANT_FLUSH` | `1` | flush 冗余发布保护 | 生产者游标未前进时跳过 `tail_` 的 store；设为 0 恢复无条件发布 |
 
 `SPSC_SPATE_SEPARATION` 的实际效果：对象内部被切成 6 个互相独立对齐的块——
 `storage_`、`head_`、`tail_`、`flags_`、生产者组（`pcursor_/plimit_/reserved_`）、
@@ -934,8 +934,8 @@ void demo_commit() {
 void flush() noexcept;
 ```
 
-**效果**：`tail_.store(pcursor_, std::memory_order_release)`。把「已写到哪」这一步发布出去，
-是队列**唯一的发布点**。**无条件** store：不判断游标有没有动（这与 `release()` 不同）。
+**效果**：把「已写到哪」发布出去，是队列**唯一的发布点**。默认只在 `pcursor_` 前进过时才
+`tail_.store(pcursor_, release)`（与 `release()` 相同的保护）；定义了 `SPSC_SPATE_GUARD_REDUNDANT_FLUSH=0` 则恢复无条件 store。
 
 **参数**：无。
 
@@ -1449,6 +1449,10 @@ void demo_release() {
     (void)q.push(9);        // 现在写得进去
 }
 ```
+
+`release_lazy(threshold)` 是同一操作的可调版本：只有消费了至少 `threshold` 个元素、或窗口已空时才发布。
+它把「消费者多久通知一次生产者」变成一个显式旋钮（JCTools / Disruptor 的默认做法），阈值需要按
+消费/生产速率比标定；`threshold == 0` 等价于 `release()`。
 
 **另见**：[`flush`](#87-flush)、[`drain`](#94-drain)、[`close_from_consumer`](#98-close_from_consumer)、
 [3. 内存模型](#3-内存模型与-happens-before)。

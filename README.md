@@ -507,10 +507,10 @@ Details:
 
  - [`formal/genmc/README.md`](formal/genmc/README.md) — the protocol model, the paper proof of the six invariants, the case matrices (including the batch and zero-copy paths) and the negative controls
 
-### 8.2 GoogleTest: 82 test cases
+### 8.2 GoogleTest: 83 test cases
 
 `test/spate_gtest_api.cpp` is grouped by public API (Capacity / Visibility / Bounds / Wrap / Bulk /
-ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded): 11 suites, 82 test cases, and four
+ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded): 12 suites, 83 test cases, and four
 classes of invariants are each asserted by their own cases:
 
 | Invariant | How it is asserted |
@@ -526,7 +526,7 @@ classes of invariants are each asserted by their own cases:
 # install the header-only library (writes dist/include/spsc/spate.hpp)
 xmake install -o dist
 
-# the 82 API correctness cases (on the order of 0.1 s); `xmake run` builds on demand
+# the 83 API correctness cases (on the order of 0.1 s); `xmake run` builds on demand
 xmake run spate_gtest
 
 # seven benchmark groups, filtered as needed (benchmarks stay out of the default build)
@@ -586,7 +586,6 @@ Five build details:
 | Architectures | x86-64 / arm64 / ppc64 use 128 B separation, s390x 256 B, anything else 64 B; override with `-DSPSC_SPATE_SEPARATION=<bytes>` |
 | Cold path | `refill()` is `noinline`; override the attribute with `-DSPSC_SPATE_NOINLINE=<attr>` before including the header |
 | Alignment | the buffer is embedded in the object, aligned to `max(alignof(T), 64)`; the object itself is `alignas(SPSC_SPATE_SEPARATION)` |
-| Prefetch | `SPSC_SPATE_PREFETCH` (default 1) adds a cache-line prefetch to `read`/`drain`/`write`; define it to 0 to disable |
 
 ## 10. Data sources and measurement conditions
 
@@ -598,7 +597,7 @@ Every number in this document has a source; there are no estimates:
 | all tables in 5.3 / section 2 (Bulk, ZC, Rtt) | `bench/spate_gbench.cpp` (commands below), `manual_time`, `min_time=0.15 s` per group, taking the `ns_per_elem` / `ns_per_rtt` reported by gbench |
 | cross-check of every table on the multi-dimension suite | `bench/results_dimensions.csv` (4-round medians) and `bench/results_dimensions_raw.csv` (per-round values), both from `bench/compare_dimensions.cpp` |
 | GenMC execution counts | the case matrices in `formal/genmc/README.md` |
-| 82 test cases / 11 suites | the actual output of `xmake run spate_gtest` (`82 tests from 11 test suites ran`, `[  PASSED  ] 82 tests`); on Linux/macOS it is 84, adding the two out-of-bounds death tests |
+| 83 test cases / 12 suites | the actual output of `xmake run spate_gtest` (`83 tests from 11 test suites ran`, `[  PASSED  ] 83 tests`); on Linux/macOS it is 85, adding the two out-of-bounds death tests |
 
 ```sh
 xmake run spate_gbench --benchmark_filter=Bulk
@@ -622,7 +621,7 @@ then decide your own `capacity` / `batch`.
 | `size_type fill(const T* src, size_type n)` | number actually written | `write + flush` |
 | `T* reserve(size_type n, size_type& out_n)` | start address of a writable range | trivially copyable only; never crosses the end; `out_n <= n` |
 | `void commit(size_type k)` | — | confirms that `k` elements were written; does not publish; pairs with `reserve` |
-| `void flush()` | — | one release store that publishes everything written before it |
+| `void flush()` | — | one release store that publishes everything written before it; skipped when the producer cursor has not moved |
 | `void close()` | — | `flush` + set `kProducerClosed` |
 | `size_type pending()` | written but unpublished count | for observation |
 
@@ -637,6 +636,7 @@ then decide your own `capacity` / `batch`.
 | `const T* peek(size_type& out_n)` | start address of a readable range | trivially copyable only; opens a window on demand; never crosses the end |
 | `void advance(size_type k)` | — | advances the read cursor; does not return space; pairs with `peek` |
 | `void release()` | — | one release store that returns the consumed slots; skipped when the cursor has not moved |
+| `void release_lazy(size_type threshold)` | — | release only when `threshold` elements have accumulated, or the window is empty; `0` is equivalent to `release()` |
 | `void close_from_consumer()` | — | sets `kConsumerClosed` |
 
 ### Shared queries

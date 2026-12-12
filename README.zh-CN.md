@@ -479,10 +479,10 @@ if (q.push(v)) { q.flush(); }       // 只有真的写入了才发布
 
  - [`formal/genmc/README.md`](formal/genmc/README.md) — 协议模型、六条不变量的纸面证明、用例矩阵（含批量与零拷贝路径）与阴性对照
 
-### 8.2 GoogleTest：82 个用例
+### 8.2 GoogleTest：83 个用例
 
 `test/spate_gtest_api.cpp` 按公开 API 分组（Capacity / Visibility / Bounds / Wrap / Bulk /
-ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite、82 个用例，
+ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），12 个 suite、83 个用例，
 其中四类不变量各有用例独立断言：
 
 | 不变量 | 断言方式 |
@@ -498,7 +498,7 @@ ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite
 # 安装头文件库（写出 dist/include/spsc/spate.hpp）
 xmake install -o dist
 
-# 82 个 API 正确性用例（0.1 s 量级）；`xmake run` 会自动构建
+# 83 个 API 正确性用例（0.1 s 量级）；`xmake run` 会自动构建
 xmake run spate_gtest
 
 # 七组基准，按需筛选（基准不参与默认构建）
@@ -554,7 +554,6 @@ xmake run spate_patterns
 | 架构 | x86-64 / arm64 / ppc64 为 128 B 分离，s390x 为 256 B，其余 64 B；可用 `-DSPSC_SPATE_SEPARATION=<字节数>` 覆盖 |
 | 冷路径 | `refill()` 为 `noinline`；可在包含头文件前用 `-DSPSC_SPATE_NOINLINE=<属性>` 覆盖 |
 | 对齐 | 缓冲区内联在对象里，按 `max(alignof(T), 64)` 对齐；对象本身为 `alignas(SPSC_SPATE_SEPARATION)` |
-| 预取 | `SPSC_SPATE_PREFETCH`（默认 1）给 `read`/`drain`/`write` 加一次缓存行预取；设为 0 关闭 |
 
 ## 10. 数据来源与测量条件
 
@@ -566,7 +565,7 @@ xmake run spate_patterns
 | 5.3 / 2 节所有表格（Bulk、ZC、Rtt） | `bench/spate_gbench.cpp`（命令见下），`manual_time`，每组 `min_time=0.15 s`，取 gbench 上报的 `ns_per_elem` / `ns_per_rtt` |
 | 全部表格在多维度套件上的交叉校验 | `bench/results_dimensions.csv`（4 轮中位数）与 `bench/results_dimensions_raw.csv`（逐轮原始值），均来自 `bench/compare_dimensions.cpp` |
 | GenMC 执行数 | `formal/genmc/README.md` 的用例矩阵 |
-| 82 用例 / 11 个 suite | `xmake run spate_gtest` 的实际输出（`82 tests from 11 test suites ran`、`[  PASSED  ] 82 tests`）；Linux/macOS 为 84，多出 2 个越界死亡测试 |
+| 83 用例 / 12 个 suite | `xmake run spate_gtest` 的实际输出（`83 tests from 11 test suites ran`、`[  PASSED  ] 83 tests`）；Linux/macOS 为 85，多出 2 个越界死亡测试 |
 
 ```sh
 xmake run spate_gbench --benchmark_filter=Bulk
@@ -589,7 +588,7 @@ xmake run spate_gbench --benchmark_filter='Rtt/|ZC/'
 | `size_type fill(const T* src, size_type n)` | 实际写入数 | `write + flush` |
 | `T* reserve(size_type n, size_type& out_n)` | 可写区间首地址 | 仅 trivially copyable；不跨末尾；`out_n <= n` |
 | `void commit(size_type k)` | — | 确认写入 `k` 个；不发布；与 `reserve` 配对 |
-| `void flush()` | — | 一次 release store，发布此前所有写入 |
+| `void flush()` | — | 一次 release store，发布此前所有写入；生产者游标未动时跳过 |
 | `void close()` | — | `flush` + 置 `kProducerClosed` |
 | `size_type pending()` | 已写未发布数 | 观测用 |
 
@@ -604,6 +603,7 @@ xmake run spate_gbench --benchmark_filter='Rtt/|ZC/'
 | `const T* peek(size_type& out_n)` | 可读区间首地址 | 仅 trivially copyable；会按需开窗；不跨末尾 |
 | `void advance(size_type k)` | — | 推进读游标；不归还；与 `peek` 配对 |
 | `void release()` | — | 一次 release store，归还已消费槽位；游标未动时跳过 |
+| `void release_lazy(size_type threshold)` | — | 攒够 `threshold` 个元素或窗口已空时才 release；`0` 等价于 `release()` |
 | `void close_from_consumer()` | — | 置 `kConsumerClosed` |
 
 ### 共享查询

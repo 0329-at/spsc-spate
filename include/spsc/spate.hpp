@@ -85,6 +85,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
+#include <numeric>
 #include <limits>
 #include <memory>
 #include <new>
@@ -113,25 +114,10 @@
 #    endif
 #endif
 
-// 批量搬运前的缓存行预取。设为 0 可关闭；对 memcpy 路径收益有限，
-// 主要作用是掩盖消费者首次读取窗口、以及非平凡类型逐元素搬运的延迟。
-#ifndef SPSC_SPATE_PREFETCH
-#    define SPSC_SPATE_PREFETCH 1
-#endif
-
-#if SPSC_SPATE_PREFETCH
-#    if defined(_MSC_VER)
-#        include <intrin.h>
-#        define SPSC_SPATE_PREFETCH_LINE(p) \
-            _mm_prefetch(reinterpret_cast<const char*>(p), _MM_HINT_T0)
-#    elif defined(__GNUC__) || defined(__clang__)
-#        define SPSC_SPATE_PREFETCH_LINE(p) \
-            __builtin_prefetch(static_cast<const void*>(p), 0, 3)
-#    else
-#        define SPSC_SPATE_PREFETCH_LINE(p) ((void)0)
-#    endif
-#else
-#    define SPSC_SPATE_PREFETCH_LINE(p) ((void)0)
+// 生产者游标没有前进时，flush() 跳过发布，避免无谓地冲刷消费者正在轮询的
+// 缓存行。设为 0 恢复无条件 store。
+#ifndef SPSC_SPATE_GUARD_REDUNDANT_FLUSH
+#    define SPSC_SPATE_GUARD_REDUNDANT_FLUSH 1
 #endif
 
 // 批量源/目的指针：契约上不与环形缓冲区重叠（见 copy_in/copy_out 注释）。
@@ -211,14 +197,17 @@ public:
                   "spsc::spate<T, N>: size_type atomics must be lock-free");
 
     // 容量、存储都在编译期确定：缓冲区内联在对象里，零堆分配。
-    spate() : storage_{} {}
+    // 这里是**用户提供的**空构造函数：若写成 = default，值初始化会先把整个
+    // storage_ 清零（512KB 的环每次构造一次 memset）；缓冲区在被读取之前一定
+    // 已经被写入，清零是纯开销。
+    spate() noexcept {}
 
     ~spate() {
         // 销毁所有已构造但尚未被消费的元素：已消费区间是 [0, ccursor_)，
         // 已构造区间是 [0, pcursor_)。
         if constexpr (!std::is_trivially_destructible_v<T>) {
             for (size_type i = ccursor_; i != pcursor_; ++i) {
-                std::destroy_at(storage_.buf() + (i & storage_.mask));
+                std::destroy_at(slot_ptr(i));
             }
         }
     }
@@ -235,14 +224,22 @@ public:
     [[nodiscard]] bool push(const T& v) noexcept {
         // 窗口耗尽才是慢路径；稳态下这个分支从不进入。
         if (pcursor_ == plimit_ && !refill()) [[unlikely]] return false;
-        std::construct_at(storage_.buf() + (pcursor_ & storage_.mask), v);
+        if constexpr (std::is_trivially_copyable_v<T>) {
+            std::memcpy(slot_ptr(pcursor_), &v, sizeof(T));
+        } else {
+            std::construct_at(slot_ptr(pcursor_), v);
+        }
         ++pcursor_;
         return true;
     }
 
     [[nodiscard]] bool push(T&& v) noexcept {
         if (pcursor_ == plimit_ && !refill()) [[unlikely]] return false;
-        std::construct_at(storage_.buf() + (pcursor_ & storage_.mask), std::move(v));
+        if constexpr (std::is_trivially_copyable_v<T>) {
+            std::memcpy(slot_ptr(pcursor_), &v, sizeof(T));
+        } else {
+            std::construct_at(slot_ptr(pcursor_), std::move(v));
+        }
         ++pcursor_;
         return true;
     }
@@ -250,7 +247,6 @@ public:
     // 批量写入，返回实际写入数量（0..min(n, capacity)）。仍然需要 flush()。
     size_type write(const T* src, size_type n) noexcept {
         if (n == 0) [[unlikely]] return 0;
-        SPSC_SPATE_PREFETCH_LINE(src);
         // 快路径：当前窗口一次装得下（绝大多数批次都是这种情况）。
         if (n <= plimit_ - pcursor_) [[likely]] {
             copy_in(src, n);
@@ -293,7 +289,7 @@ public:
         if (n > contig) n = contig;
         out_n = n;
         reserved_ = n;
-        return n ? storage_.buf() + idx : nullptr;
+        return n ? slot_ptr(pcursor_) : nullptr;
     }
 
     // 确认已写入 k 个元素，推进生产者游标。不发布，仍需 flush()。
@@ -310,7 +306,18 @@ public:
     }
 
     // 一次 release store，让此前所有写入对消费者可见。
-    void flush() noexcept { tail_.store(pcursor_, std::memory_order_release); }
+    void flush() noexcept {
+#if SPSC_SPATE_GUARD_REDUNDANT_FLUSH
+        // 只在生产者游标真的前进过时发布；tail_ 只由本函数写，它的当前值
+        // 就是上次发布的位置。省掉「空转刷 flush」对消费者缓存行的冲刷。
+        const size_type c = pcursor_;
+        if (c != tail_.load(std::memory_order_relaxed)) [[likely]] {
+            tail_.store(c, std::memory_order_release);
+        }
+#else
+        tail_.store(pcursor_, std::memory_order_release);
+#endif
+    }
 
     // 生产者结束：flush 并置位 closed，让消费者能自然退出。
     void close() noexcept {
@@ -335,13 +342,17 @@ public:
     [[nodiscard]] bool pop(T& out) noexcept {
         // 窗口读尽才是慢路径。
         if (ccursor_ == cwindow_) [[unlikely]] return false;
-        T* const p = storage_.buf() + (ccursor_ & storage_.mask);
-        if constexpr (std::is_nothrow_move_assignable_v<T>) {
-            out = std::move(*p);
+        T* const p = slot_ptr(ccursor_);
+        if constexpr (std::is_trivially_copyable_v<T>) {
+            std::memcpy(&out, p, sizeof(T));
         } else {
-            out = *p;
+            if constexpr (std::is_nothrow_move_assignable_v<T>) {
+                out = std::move(*p);
+            } else {
+                out = *p;
+            }
+            std::destroy_at(p);
         }
-        std::destroy_at(p);
         ++ccursor_;
         return true;
     }
@@ -351,13 +362,11 @@ public:
         const size_type avail = cwindow_ - ccursor_;
         if (n <= avail) {
             if (n == 0) return 0;
-            SPSC_SPATE_PREFETCH_LINE(storage_.buf() + (ccursor_ & storage_.mask));
             copy_out(dst, n);
             ccursor_ += n;
             return n;
         }
         if (avail == 0) return 0;
-        SPSC_SPATE_PREFETCH_LINE(storage_.buf() + (ccursor_ & storage_.mask));
         copy_out(dst, avail);
         ccursor_ += avail;
         return avail;
@@ -376,7 +385,6 @@ public:
             return 0;
         }
         const size_type k = n < avail ? n : avail;
-        SPSC_SPATE_PREFETCH_LINE(storage_.buf() + (ccursor_ & storage_.mask));
         copy_out(dst, k);
         ccursor_ += k;
         release();
@@ -401,7 +409,7 @@ public:
         if (avail > contig) avail = contig;
         out_n = avail;
         peeked_ = avail;
-        return avail ? storage_.buf() + idx : nullptr;
+        return avail ? slot_ptr(ccursor_) : nullptr;
     }
 
     // 消费 k 个元素，推进消费者游标。不归还空间，仍需 release()。
@@ -423,6 +431,18 @@ public:
         if (ccursor_ != released_) {
             head_.store(ccursor_, std::memory_order_release);
             released_ = ccursor_;
+        }
+    }
+
+    // 消费者侧的可调发布策略：攒够 threshold 个元素、或窗口已空时，才把
+    // head_ 交还生产者。threshold == 0 等价于 release()。
+    //
+    // 滞后发布能显著减少跨核写（JCTools / Disruptor 的默认做法），但会缩小
+    // 生产者的可用窗口——阈值需要在目标机器上按「消费/生产速率比」标定。
+    void release_lazy(size_type threshold) noexcept {
+        if (threshold == 0 || ccursor_ == cwindow_ ||
+            ccursor_ - released_ >= threshold) {
+            release();
         }
     }
 
@@ -459,6 +479,17 @@ private:
     static constexpr spate_size_type buf_alignment =
         alignof(T) > 64 ? alignof(T) : 64;
 
+    // 槽位地址的对齐：base 是 buf_alignment 的倍数，第 idx 个槽位再加
+    // idx * sizeof(T)，所以最终地址一定是 gcd(buf_alignment, sizeof(T)) 的倍数。
+    // 对最终指针声明这个对齐，编译器才能生成对齐的向量搬运；同时避免
+    // 「assume_aligned<64>(base) 之后又加上变长下标」这种 UB。
+    static constexpr spate_size_type slot_alignment = std::gcd(buf_alignment, sizeof(T));
+
+    [[nodiscard]] T* slot_ptr(size_type cursor) noexcept {
+        return std::assume_aligned<slot_alignment>(storage_.buf()) +
+               (cursor & storage_.mask);
+    }
+
     // 冷路径：窗口耗尽时重新读取消费者位置，重算可写上界。
     [[nodiscard]] SPSC_SPATE_NOINLINE SPSC_SPATE_COLD bool refill() noexcept {
         const size_type head = head_.load(std::memory_order_acquire);
@@ -473,13 +504,13 @@ private:
         const size_type idx = pcursor_ & storage_.mask;
         const size_type first = (storage_.capacity - idx) < k ? (storage_.capacity - idx) : k;
         if constexpr (std::is_trivially_copyable_v<T>) {
-            // 告诉编译器缓冲区的真实对齐（buf_alignment），让它走对齐的向量路径。
-            T* const dst = std::assume_aligned<buf_alignment>(storage_.buf());
-            std::memcpy(dst + idx, src, first * sizeof(T));
-            if (first != k) std::memcpy(dst, src + first, (k - first) * sizeof(T));
+            std::memcpy(slot_ptr(pcursor_), src, first * sizeof(T));
+            if (first != k) {
+                std::memcpy(slot_ptr(pcursor_ + first), src + first, (k - first) * sizeof(T));
+            }
         } else {
             for (size_type i = 0; i < k; ++i) {
-                std::construct_at(storage_.buf() + ((pcursor_ + i) & storage_.mask), src[i]);
+                std::construct_at(slot_ptr(pcursor_ + i), src[i]);
             }
         }
     }
@@ -488,12 +519,13 @@ private:
         const size_type idx = ccursor_ & storage_.mask;
         const size_type first = (storage_.capacity - idx) < k ? (storage_.capacity - idx) : k;
         if constexpr (std::is_trivially_copyable_v<T>) {
-            const T* const src = std::assume_aligned<buf_alignment>(storage_.buf());
-            std::memcpy(dst, src + idx, first * sizeof(T));
-            if (first != k) std::memcpy(dst + first, src, (k - first) * sizeof(T));
+            std::memcpy(dst, slot_ptr(ccursor_), first * sizeof(T));
+            if (first != k) {
+                std::memcpy(dst + first, slot_ptr(ccursor_ + first), (k - first) * sizeof(T));
+            }
         } else {
             for (size_type i = 0; i < k; ++i) {
-                T* const p = storage_.buf() + ((ccursor_ + i) & storage_.mask);
+                T* const p = slot_ptr(ccursor_ + i);
                 if constexpr (std::is_nothrow_move_assignable_v<T>) {
                     dst[i] = std::move(*p);
                 } else {

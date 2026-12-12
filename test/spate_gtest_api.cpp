@@ -1661,6 +1661,27 @@ TEST(Threaded, DrainSideConsumer) {
     EXPECT_EQ(mismatches.load(), 0u);
 }
 
+// ==========================================================================
+// LazyRelease：可调的消费者发布节奏
+// ==========================================================================
+
+TEST(LazyRelease, PublishesOnlyAfterThresholdOrEmptyWindow) {
+    spsc::spate<int, 8> q;
+    for (int i = 0; i < 8; ++i) EXPECT_TRUE(q.push(i));
+    q.flush();
+
+    ASSERT_EQ(q.prefetch(), 8u);
+    int v = 0;
+    for (int i = 0; i < 4; ++i) EXPECT_TRUE(q.pop(v));
+
+    q.release_lazy(8);          // 只消费 4 个：未达阈值且窗口非空 -> 不发布
+    EXPECT_FALSE(q.push(99));   // 生产者仍然看到环满
+
+    for (int i = 0; i < 4; ++i) EXPECT_TRUE(q.pop(v));
+    q.release_lazy(8);          // 窗口已空 -> 强制发布
+    EXPECT_TRUE(q.push(99));    // 生产者拿回空间
+}
+
 // 自带 main：不依赖 gtest_main，避免不同工具链/包管理器下缺少入口点
 // （MSVC 上曾出现 LNK1561: entry point must be defined）。
 int main(int argc, char** argv) {
