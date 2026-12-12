@@ -57,6 +57,10 @@ local function setup_aux_target(name, file)
         if is_plat("linux") then
             add_syslinks("pthread")
         end
+        -- <print> 的终端后端在 libstdc++exp 里（GCC 13+）；macOS 的 libc++ 自带。
+        if is_plat("windows") or is_plat("linux") then
+            add_ldflags("-lstdc++exp")
+        end
 end
 
 target("spate")

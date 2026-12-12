@@ -46,7 +46,7 @@ int main() {
 | 属性 | 值 |
 | --- | --- |
 | 拓扑 | SPSC —— 严格一个生产者线程、一个消费者线程 |
-| 容量 | 有界环；请求值自动向上取整到最小的 2 的幂（下限 2） |
+| 容量 | 有界环；容量必须是 2 的幂（下限 2） |
 | 等待 | 无：所有调用立即返回（`false` / `0`），轮询策略由调用方决定 |
 | 原子操作 | 每元素写入 0 次、读取 0 次；每批 1 次 release store + 1 次 acquire load |
 | 拷贝 | 可选：`write`/`read` 拷贝，`reserve`/`commit` + `peek`/`advance` 原地读写 |
@@ -162,12 +162,12 @@ int main() {
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
+#include <print>
 #include <thread>
 #include <vector>
 
 int main() {
-    constexpr std::size_t kCap = 4096;    // 自动规整到 2 的幂；建议 >= 4 * batch
+    constexpr std::size_t kCap = 4096;    // 必须是 2 的幂；建议 >= 4 * batch
     constexpr std::size_t kBatch = 256;
     constexpr std::uint64_t kTotal = 1'000'000;
 
@@ -200,7 +200,7 @@ int main() {
     q.close();                                // 必须在生产者线程调用
     consumer.join();
 
-    std::printf("received = %llu\n", static_cast<unsigned long long>(received));
+    std::println("received = {}", received);
     return received == kTotal ? 0 : 1;
 }
 ```
@@ -209,7 +209,7 @@ int main() {
 
 ```sh
 xmake run spate_quickstart                                                          # 用仓库的构建脚本
-g++ -std=c++23 -O2 -Iinclude examples/quickstart.cpp -o quickstart && ./quickstart   # 不用构建系统
+g++ -std=c++23 -O2 -Iinclude examples/quickstart.cpp -o quickstart -lstdc++exp && ./quickstart   # 不用构建系统
 ```
 
 三条顺序要求，写错了就是 UB 或死等：
@@ -345,7 +345,7 @@ void consumer_finish(spsc::spate<Quote>& q) {
 
 | 约束 | 说明 |
 | --- | --- |
-| 容量可传任意值 | 会自动 `std::bit_ceil` 到最小的 2 的幂（下限 2）；实际容量用 `capacity()` 查。只有大到无法规整时才会抛 `std::length_error` |
+| 容量必须是 2 的幂（且 >= 2） | 环形索引用 mask 定位，这是硬约束；其它值构造时抛 `std::invalid_argument`。若请求值是任意大小，先用 `spate_round_up(n)` 规整 |
 | `capacity >= 4 * batch` | 否则生产端频繁撞满环，吞吐会塌陷（见 5.3） |
 | `T` 必须 nothrow 可析构、nothrow 可移动构造 | 编译期 `static_assert` |
 | 对象 64 B 对齐堆缓冲，自身 `alignas(SPSC_SPATE_SEPARATION)` | 默认 128 B（x86-64 / aarch64 / ppc64），s390x 为 256 B，其它 64 B；用 `-DSPSC_SPATE_SEPARATION=<n>` 覆盖 |
@@ -463,7 +463,7 @@ if (q.push(v)) { q.flush(); }       // 只有真的写入了才发布
 
 | 陷阱 | 说明 |
 | --- | --- |
-| 容量 1 | 构造即抛异常：容量 1 无法区分「空」与「满」 |
+| 容量为 0、1 或不是 2 的幂 | 构造时抛 `std::invalid_argument`：环形容量必须是 2 的幂（下限 2），且容量 1 无法区分「空」与「满」 |
 | 两端方法混用 | 在生产者线程调 `prefetch` / `release`，或在消费者线程调 `flush` / `push`，都是 UB（非原子数据竞争） |
 | 零拷贝越界 | `commit(k)` 的 `k` 不得大于 `reserve` 返回的长度；`advance(k)` 同理。debug 下断言，release 下静默破坏协议 |
 | `size_approx()` 不是长度 | 它读两个共享游标且各自 `relaxed`，只作观测（日志/监控），不可用于正确性判断 |
@@ -495,10 +495,10 @@ if (q.push(v)) { q.flush(); }       // 只有真的写入了才发布
  - [`formal/genmc/README.md`](formal/genmc/README.md) — 协议模型、六条不变量的纸面证明、用例矩阵与阴性对照
  - [`formal/genmc/README_bulk.md`](formal/genmc/README_bulk.md) — 批量与零拷贝扩展，含「按缓冲区末尾截断是正确性前提」的论证
 
-### 8.2 GoogleTest：85 个用例
+### 8.2 GoogleTest：83 个用例
 
 `test/spate_gtest_api.cpp` 按公开 API 分组（Capacity / Visibility / Bounds / Wrap / Bulk /
-ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite、85 个用例，
+ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite、83 个用例，
 其中四类不变量各有用例独立断言：
 
 | 不变量 | 断言方式 |
@@ -514,7 +514,7 @@ ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite
 # 安装头文件库（写出 dist/include/spsc/spate.hpp）
 xmake install -o dist
 
-# 85 个 API 正确性用例（0.1 s 量级）；`xmake run` 会自动构建
+# 83 个 API 正确性用例（0.1 s 量级）；`xmake run` 会自动构建
 xmake run spate_gtest
 
 # 七组基准，按需筛选（基准不参与默认构建）
@@ -544,7 +544,7 @@ xmake run spate_patterns
 | `Mismatch/` | 生产快、消费慢（消费端注入忙等） | 每元素 0/40/160 参考周期 |
 | `Stability/` | 同配置多窗口方差 | 5 次 repetition |
 
-四个构建细节：
+五个构建细节：
 
 1. **gtest / benchmark 是可选依赖。** `has_package("gtest")` / `has_package("benchmark")` 为假时，
    `xmake.lua` 会跳过 `spate_gtest` 与 `spate_gbench` 两个 target —— 库本身与
@@ -558,6 +558,9 @@ xmake run spate_patterns
    窗口边界用 `release`/`acquire` 的 gen 计数器握手（不计线程创建开销）、三线程绑三个
    不同物理核、每个 benchmark 先跑一次 4096 元素的校验窗口（`verify_errors` 计数器）。
    没有批量 API 的对手用逐元素循环模拟批量并标注 `-emu`。
+5. 示例用 C++23 的 `<print>` 输出。libstdc++（GCC/MinGW）的终端后端在 `libstdc++exp` 里，所以
+   `xmake.lua` 在 Windows 与 Linux 上加了 `-lstdc++exp`；macOS 的 libc++ 不需要额外参数。
+   手工用 GCC 编译示例时，记得在链接行加 `-lstdc++exp`。
 
 ### 平台与编译器支持
 
@@ -579,7 +582,7 @@ xmake run spate_patterns
 | 5.3 / 5.4 / 2 节所有表格（Bulk、Cap、ZC、Rtt） | `bench/spate_gbench.cpp`（命令见下），`manual_time`，每组 `min_time=0.15 s`，取 gbench 上报的 `ns_per_elem` / `ns_per_rtt` |
 | 全部表格在多维度套件上的交叉校验 | `bench/results_dimensions.csv`（4 轮中位数）与 `bench/results_dimensions_raw.csv`（逐轮原始值），均来自 `bench/compare_dimensions.cpp` |
 | GenMC 执行数 | `formal/genmc/README.md`、`README_bulk.md` 的用例矩阵 |
-| 85 用例 / 11 个 suite | `xmake run spate_gtest` 的实际输出（`85 tests from 11 test suites ran`、`[  PASSED  ] 85 tests`） |
+| 83 用例 / 11 个 suite | `xmake run spate_gtest` 的实际输出（`83 tests from 11 test suites ran`、`[  PASSED  ] 83 tests`） |
 
 ```sh
 xmake run spate_gbench --benchmark_filter='Bulk/|Cap/'
@@ -596,7 +599,7 @@ xmake run spate_gbench --benchmark_filter='Rtt/|ZC/'
 
 | 方法 | 返回 | 说明 |
 | --- | --- | --- |
-| `explicit spate(size_type capacity)` | — | 请求容量向上规整到 2 的幂（最小 2），实际值见 `capacity()` |
+| `explicit spate(size_type capacity)` | — | 容量必须是 2 的幂（最小 2）；其它值抛 `std::invalid_argument`，任意请求可用 `spate_round_up(n)` 先规整 |
 | `bool push(const T&)` / `bool push(T&&)` | 是否写入 | 不发布；环满返回 `false` |
 | `size_type write(const T* src, size_type n)` | 实际写入数 | 不发布；可能部分成功 |
 | `size_type fill(const T* src, size_type n)` | 实际写入数 | `write + flush` |
@@ -667,7 +670,7 @@ add_includedirs("third_party/spate/include")   -- 或者 `xmake install -o dist`
 xmake install -o dist      # 写出 dist/include/spsc/spate.hpp
 ```
 
-**要求**：C++23（`std::bit_ceil`、`std::assume_aligned`、`requires` 子句、`std::construct_at`）。
+**要求**：C++23（`std::bit_ceil`、`std::assume_aligned`、`requires` 子句、`std::construct_at`）。示例还用 `<print>`；用 GCC 时链接 `-lstdc++exp`。
 测试需要 GoogleTest、基准需要 Google Benchmark，两者都可选，库本身不依赖它们。
 
 ## 13. 许可证

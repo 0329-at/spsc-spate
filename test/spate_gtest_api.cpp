@@ -18,7 +18,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
-#include <limits>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -174,22 +173,11 @@ TEST(Capacity, AcceptsPowersOfTwoAndReportsThem) {
     }
 }
 
-// 任意容量都会被向上规整到最小的 2 的幂（且不小于 2）。
-TEST(Capacity, RoundsUpSmallRequests) {
-    EXPECT_EQ(spsc::spate<int>(0).capacity(), 2u);
-    EXPECT_EQ(spsc::spate<int>(1).capacity(), 2u);
-    EXPECT_EQ(spsc::spate<int>(2).capacity(), 2u);
-    EXPECT_EQ(spsc::spate<int>(3).capacity(), 4u);
-}
-
-TEST(Capacity, RoundsUpArbitraryRequests) {
-    struct Case { std::size_t req, want; };
-    for (const Case c : {Case{5, 8}, Case{6, 8}, Case{7, 8}, Case{9, 16},
-                         Case{12, 16}, Case{100, 128}, Case{1000, 1024},
-                         Case{4095, 4096}, Case{4096, 4096}, Case{4097, 8192}}) {
-        spsc::spate<int> q(c.req);
-        EXPECT_EQ(q.capacity(), c.want) << "req=" << c.req;
-        EXPECT_TRUE(spsc::spate_valid_capacity(q.capacity())) << "req=" << c.req;
+// 容量必须是 2 的幂：环形索引用 mask 定位，其他值一律拒绝。
+TEST(Capacity, NonPowerOfTwoIsRejected) {
+    for (std::size_t c : {std::size_t{0}, std::size_t{1}, std::size_t{3},
+                          std::size_t{5}, std::size_t{1000}, std::size_t{4095}}) {
+        EXPECT_THROW((void)spsc::spate<int>(c), std::invalid_argument) << "cap=" << c;
     }
 }
 
@@ -274,20 +262,6 @@ TEST(Capacity, LargeCapacityAllocates) {
     EXPECT_TRUE(q.push(1));
     q.flush();
     EXPECT_EQ(q.prefetch(), 1u);
-}
-
-// std::bit_ceil 在结果不可表示时是 UB，构造函数必须先拦下无法规整的请求
-// （这里是「需要 2^bits 个槽位」），而不是把 UB 留到分配之前。
-TEST(Capacity, ImpossibleRoundUpIsRejected) {
-    constexpr auto max = std::numeric_limits<std::size_t>::max();
-    bool rejected = false;
-    try {
-        spsc::spate<int> q(max);
-        (void)q;
-    } catch (const std::length_error&) {
-        rejected = true;
-    }
-    EXPECT_TRUE(rejected);
 }
 
 // ==========================================================================

@@ -38,9 +38,9 @@ jobs:
           xmake run spate_patterns
       - name: Header-only use (no build system)
         run: |
-          ${{ matrix.cxx }} -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/quickstart.cpp -o /tmp/quickstart
+          ${{ matrix.cxx }} -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/quickstart.cpp -o /tmp/quickstart -lstdc++exp
           /tmp/quickstart
-          ${{ matrix.cxx }} -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/patterns.cpp -o /tmp/patterns
+          ${{ matrix.cxx }} -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/patterns.cpp -o /tmp/patterns -lstdc++exp
           /tmp/patterns
 
   macos:

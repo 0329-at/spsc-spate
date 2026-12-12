@@ -48,7 +48,7 @@ int main() {
 | Property | Value |
 | --- | --- |
 | Topology | SPSC — exactly one producer thread and one consumer thread |
-| Capacity | Bounded ring; the requested capacity is rounded up to a power of two (minimum 2) |
+| Capacity | Bounded ring; the capacity must be a power of two (minimum 2) |
 | Waiting | None: every call returns immediately (`false` / `0`); polling is the caller's policy |
 | Atomics | 0 per element to write and to read; 1 release store + 1 acquire load per batch |
 | Copy | Optional: `write`/`read` copy, `reserve`/`commit` + `peek`/`advance` write and read in place |
@@ -170,12 +170,12 @@ Put `include/` on the header search path, then compile the file below (`-I inclu
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
+#include <print>
 #include <thread>
 #include <vector>
 
 int main() {
-    constexpr std::size_t kCap = 4096;    // rounded up to a power of two; >= 4 * batch is recommended
+    constexpr std::size_t kCap = 4096;    // must be a power of two; >= 4 * batch is recommended
     constexpr std::size_t kBatch = 256;
     constexpr std::uint64_t kTotal = 1'000'000;
 
@@ -208,7 +208,7 @@ int main() {
     q.close();                                // must be called on the producer thread
     consumer.join();
 
-    std::printf("received = %llu\n", static_cast<unsigned long long>(received));
+    std::println("received = {}", received);
     return received == kTotal ? 0 : 1;
 }
 ```
@@ -217,7 +217,7 @@ This example is a compiled, runnable file: [`examples/quickstart.cpp`](examples/
 
 ```sh
 xmake run spate_quickstart                                                          # with the build file
-g++ -std=c++23 -O2 -Iinclude examples/quickstart.cpp -o quickstart && ./quickstart   # without it
+g++ -std=c++23 -O2 -Iinclude examples/quickstart.cpp -o quickstart -lstdc++exp && ./quickstart   # without it
 ```
 
 Three ordering requirements; getting them wrong means UB or a dead wait:
@@ -359,7 +359,7 @@ that).
 
 | Constraint | Explanation |
 | --- | --- |
-| The capacity may be any value | It is automatically rounded up by `std::bit_ceil` to the smallest power of two (minimum 2); query the actual capacity with `capacity()`. It throws `std::length_error` only when the value is too large to be rounded up |
+| The capacity must be a power of two (at least 2) | The ring indexes slots with a mask, so this is a hard requirement; any other value throws `std::invalid_argument`. When the request arrives as an arbitrary size, call `spate_round_up(n)` first |
 | `capacity >= 4 * batch` | Otherwise the producer keeps hitting a full ring and throughput collapses (see 5.3) |
 | `T` must be nothrow destructible and nothrow move constructible | compile-time `static_assert` |
 | The object uses a 64 B-aligned heap buffer and is itself `alignas(SPSC_SPATE_SEPARATION)` | 128 B by default (x86-64 / aarch64 / ppc64), 256 B on s390x, 64 B elsewhere; override with `-DSPSC_SPATE_SEPARATION=<n>` |
@@ -493,7 +493,7 @@ queue, it is not a property of the queue.
 
 | Pitfall | Explanation |
 | --- | --- |
-| Capacity 1 | throws on construction: with capacity 1 you cannot distinguish "empty" from "full" |
+| Capacity 0, 1 or not a power of two | throws `std::invalid_argument` on construction: the ring needs a power-of-two size of at least 2, and capacity 1 cannot distinguish "empty" from "full" |
 | Mixing the methods of the two ends | calling `prefetch` / `release` on the producer thread, or `flush` / `push` on the consumer thread, is UB (a non-atomic data race) |
 | Zero-copy out of bounds | the `k` in `commit(k)` must not exceed the length returned by `reserve`; the same holds for `advance(k)`. It asserts in debug and silently corrupts the protocol in release |
 | `size_approx()` is not a length | it reads both shared cursors with `relaxed` and is for observation only (logging/monitoring); it must not be used for correctness decisions |
@@ -526,10 +526,10 @@ Details:
  - [`formal/genmc/README.md`](formal/genmc/README.md) — the protocol model, the paper proof of the six invariants, the case matrix and the negative controls
  - [`formal/genmc/README_bulk.md`](formal/genmc/README_bulk.md) — the batch and zero-copy extensions, including why "truncate at the end of the buffer" is a correctness precondition
 
-### 8.2 GoogleTest: 85 test cases
+### 8.2 GoogleTest: 83 test cases
 
 `test/spate_gtest_api.cpp` is grouped by public API (Capacity / Visibility / Bounds / Wrap / Bulk /
-ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded): 11 suites, 85 test cases, and four
+ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded): 11 suites, 83 test cases, and four
 classes of invariants are each asserted by their own cases:
 
 | Invariant | How it is asserted |
@@ -545,7 +545,7 @@ classes of invariants are each asserted by their own cases:
 # install the header-only library (writes dist/include/spsc/spate.hpp)
 xmake install -o dist
 
-# the 85 API correctness cases (on the order of 0.1 s); `xmake run` builds on demand
+# the 83 API correctness cases (on the order of 0.1 s); `xmake run` builds on demand
 xmake run spate_gtest
 
 # seven benchmark groups, filtered as needed (benchmarks stay out of the default build)
@@ -577,7 +577,7 @@ The seven angles of the benchmark (one `BENCHMARK` group each, selectable by pre
 | `Mismatch/` | fast producer, slow consumer (busy-wait injected on the consumer side) | 0/40/160 reference cycles per element |
 | `Stability/` | variance across windows with the same configuration | 5 repetitions |
 
-Four build details:
+Five build details:
 
 1. **gtest / benchmark are optional dependencies.** If `has_package("gtest")` / `has_package("benchmark")`
    is false, `xmake.lua` skips the `spate_gtest` / `spate_gbench` targets; the library itself and
@@ -593,6 +593,9 @@ Four build details:
    physical cores, and every benchmark first runs a 4096-element verification window (the
    `verify_errors` counter). Opponents without a batch API emulate batching with an element-at-a-time
    loop and are marked `-emu`.
+5. The examples print through C++23 `<print>`. With libstdc++ (GCC/MinGW) the terminal backend lives in
+   `libstdc++exp`, so `xmake.lua` adds `-lstdc++exp` on Windows and Linux; libc++ on macOS needs no extra
+   flag. If you compile by hand with GCC, add `-lstdc++exp` to the link line.
 
 ### Platform and compiler support
 
@@ -614,7 +617,7 @@ Every number in this document has a source; there are no estimates:
 | all tables in 5.3 / 5.4 / section 2 (Bulk, Cap, ZC, Rtt) | `bench/spate_gbench.cpp` (commands below), `manual_time`, `min_time=0.15 s` per group, taking the `ns_per_elem` / `ns_per_rtt` reported by gbench |
 | cross-check of every table on the multi-dimension suite | `bench/results_dimensions.csv` (4-round medians) and `bench/results_dimensions_raw.csv` (per-round values), both from `bench/compare_dimensions.cpp` |
 | GenMC execution counts | the case matrices in `formal/genmc/README.md`, `formal/genmc/README_bulk.md` |
-| 85 test cases / 11 suites | the actual output of `xmake run spate_gtest` (`85 tests from 11 test suites ran`, `[  PASSED  ] 85 tests`) |
+| 83 test cases / 11 suites | the actual output of `xmake run spate_gtest` (`83 tests from 11 test suites ran`, `[  PASSED  ] 83 tests`) |
 
 ```sh
 xmake run spate_gbench --benchmark_filter='Bulk/|Cap/'
@@ -632,7 +635,7 @@ then decide your own `capacity` / `batch`.
 
 | Method | Returns | Notes |
 | --- | --- | --- |
-| `explicit spate(size_type capacity)` | — | the requested capacity is rounded up to a power of two (minimum 2); the actual value is in `capacity()` |
+| `explicit spate(size_type capacity)` | — | the capacity must be a power of two (minimum 2); any other value throws `std::invalid_argument`, and `spate_round_up(n)` computes it from an arbitrary request |
 | `bool push(const T&)` / `bool push(T&&)` | whether it was written | does not publish; returns `false` when the ring is full |
 | `size_type write(const T* src, size_type n)` | number actually written | does not publish; may partially succeed |
 | `size_type fill(const T* src, size_type n)` | number actually written | `write + flush` |
@@ -703,7 +706,7 @@ add_includedirs("third_party/spate/include")   -- or dist/include after `xmake i
 xmake install -o dist      # writes dist/include/spsc/spate.hpp
 ```
 
-**Requirements**: C++23 (`std::bit_ceil`, `std::assume_aligned`, `requires` clauses, `std::construct_at`).
+**Requirements**: C++23 (`std::bit_ceil`, `std::assume_aligned`, `requires` clauses, `std::construct_at`). The examples also use `<print>`; with GCC link with `-lstdc++exp`.
 Tests need GoogleTest and the benchmarks need Google Benchmark; both are optional and never required by
 the library itself.
 

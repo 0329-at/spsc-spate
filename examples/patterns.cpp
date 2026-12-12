@@ -10,12 +10,12 @@
 // 编译运行：
 //   xmake run spate_patterns
 // 或不用构建系统：
-//   g++ -std=c++23 -O2 -Iinclude examples/patterns.cpp -o patterns && ./patterns
+//   g++ -std=c++23 -O2 -Iinclude examples/patterns.cpp -o patterns -lstdc++exp && ./patterns
 #include <spsc/spate.hpp>
 
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
+#include <print>
 #include <vector>
 
 namespace {
@@ -99,8 +99,7 @@ int main() {
         spsc::spate<std::uint64_t> q(8);
         std::uint64_t total = 0;
         for (std::uint64_t v = 10; v < 13; ++v) total += single_element(q, v);
-        std::printf("[4.1] single = %llu (expect 33)\n",
-                    static_cast<unsigned long long>(total));
+        std::println("[4.1] single = {} (expect 33)", total);
         failures += (total == 33) ? 0 : 1;
     }
 
@@ -111,21 +110,20 @@ int main() {
         for (std::size_t i = 0; i < batch.size(); ++i) batch[i] = Quote{i, 100.0 + double(i)};
         const std::size_t written = bulk_write(q, batch);   // write 不发布
         if (written != 0) q.flush();                        // 手动发布
-        std::printf("[4.2] write = %zu (expect 16)\n", written);
+        std::println("[4.2] write = {} (expect 16)", written);
         failures += (written == 16) ? 0 : 1;
 
         // 4.3 批量读：先 prefetch 再 read
         std::vector<Quote> out(16);
         const std::size_t got = bulk_read(q, out);
         for (std::size_t i = 0; i < got; ++i) consume(out[i]);
-        std::printf("[4.3] read = %zu, first.ts = %llu (expect 16, 0)\n", got,
-                    static_cast<unsigned long long>(got ? out[0].ts : 0));
+        std::println("[4.3] read = {}, first.ts = {} (expect 16, 0)", got, got ? out[0].ts : 0);
         failures += (got == 16 && out[0].ts == 0) ? 0 : 1;
 
         // drain 等价于 prefetch + read + release，一处调用完成
         const std::size_t refilled = bulk_fill(q, batch);
         const std::size_t drained = bulk_drain(q, out);
-        std::printf("[4.3] fill+drain = %zu+%zu (expect 16+16)\n", refilled, drained);
+        std::println("[4.3] fill+drain = {}+{} (expect 16+16)", refilled, drained);
         failures += (refilled == 16 && drained == 16) ? 0 : 1;
     }
 
@@ -133,8 +131,7 @@ int main() {
     {
         spsc::spate<std::uint64_t> q(8);
         const std::uint64_t sum = zero_copy(q);
-        std::printf("[4.4] zero-copy sum = %llu (expect 10)\n",
-                    static_cast<unsigned long long>(sum));
+        std::println("[4.4] zero-copy sum = {} (expect 10)", sum);
         failures += (sum == 10) ? 0 : 1;
     }
 
@@ -144,11 +141,11 @@ int main() {
         producer_finish(q);
         const bool stop = consumer_should_stop(q);
         consumer_finish(q);
-        std::printf("[4.5] should_stop = %d, consumer_closed = %d (expect 1, 1)\n",
-                    stop ? 1 : 0, q.consumer_closed() ? 1 : 0);
+        std::println("[4.5] should_stop = {}, consumer_closed = {} (expect true, true)",
+                   stop, q.consumer_closed());
         failures += (stop && q.consumer_closed()) ? 0 : 1;
     }
 
-    std::printf("%s\n", failures == 0 ? "all patterns ok" : "FAILED");
+    std::println("{}", failures == 0 ? "all patterns ok" : "FAILED");
     return failures == 0 ? 0 : 1;
 }

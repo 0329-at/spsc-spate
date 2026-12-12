@@ -9,7 +9,7 @@
 | 命名空间 | `spsc` |
 | 语言标准 | **C++23**（`std::bit_ceil`、`std::assume_aligned`、`requires`、`std::construct_at`） |
 | 形式化验证记录 | [`formal/genmc/README.md`](../formal/genmc/README.md)、[`formal/genmc/README_bulk.md`](../formal/genmc/README_bulk.md) |
-| 行为测试 | [`test/spate_gtest_api.cpp`](../test/spate_gtest_api.cpp)（85 个用例） |
+| 行为测试 | [`test/spate_gtest_api.cpp`](../test/spate_gtest_api.cpp)（83 个用例） |
 | 可运行示例 | [`examples/quickstart.cpp`](../examples/quickstart.cpp)、[`examples/patterns.cpp`](../examples/patterns.cpp) |
 
 `spsc::spate<T>` 是一个**吞吐优先**的有界单生产者/单消费者（SPSC）环形队列，以单一对象
@@ -303,7 +303,7 @@ B4/B5 的检出条件值得记一笔：`CAP=2 ROUNDS=2` **检不出来**（`refi
 | --- | --- | --- | --- |
 | `SPSC_SPATE_SEPARATION` | `__s390x__` 为 256；`__x86_64__` / `_M_X64` / `__aarch64__` / `_M_ARM64` / `__powerpc64__` 为 128；其余为 64 | 缓存行分离粒度（字节） | 类本体的 `alignas`，以及每个状态分组的起始对齐 |
 | `SPSC_SPATE_NOINLINE` | MSVC 为 `__declspec(noinline)`；GCC/Clang 为 `__attribute__((noinline))`；否则为空 | 禁止内联 | 只作用于私有冷路径 `refill()`，避免把「重算窗口」的代码挤进 `push` 热路径 |
-| `SPSC_SPATE_NO_EXCEPTIONS` | 未定义 | 去掉构造期的抛异常路径 | `spate(size_type)` 在请求容量大到无法向上规整时，由 `throw std::length_error` 改为 `std::abort()` |
+| `SPSC_SPATE_NO_EXCEPTIONS` | 未定义 | 去掉构造期的抛异常路径 | `spate(size_type)` 在容量非法（不是 2 的幂或小于 2）时，由 `throw std::invalid_argument` 改为 `std::abort()` |
 
 `SPSC_SPATE_SEPARATION` 的实际效果：对象内部被切成 6 个互相独立对齐的块——
 `cap_/mask_/buf_`、`head_`、`tail_`、`flags_`、生产者组（`pcursor_/plimit_/reserved_`）、
@@ -313,7 +313,7 @@ B4/B5 的检出条件值得记一笔：`CAP=2 ROUNDS=2` **检不出来**（`refi
 
 `SPSC_SPATE_NO_EXCEPTIONS` 只影响容量校验这一处，**不改变** `::operator new` 的失败行为：分配失败时库不做兜底
 （通常仍会走到 `std::bad_alloc` 或 `abort`）。实测：`-DSPSC_SPATE_NO_EXCEPTIONS -fno-exceptions` 下用超出
-可规整范围的容量构造，进程立即终止，不返回。构建系统里对应 `xmake f --no_exceptions=y`。
+非法容量构造，进程立即终止，不返回。构建系统里对应 `xmake f --no_exceptions=y`。
 
 ---
 
@@ -340,6 +340,9 @@ namespace spsc { using spate_size_type = std::size_t; }
 **效果**：把任意请求容量向上取整到**最小的 2 的幂**，且结果不小于 2。
 `n < 2` 时返回 `2`；`n` 已是 2 的幂时原样返回。
 内部用 `std::bit_ceil`，编译器把它展开成一条 `lzcnt`/`bsr`（O(1)，无循环无分支）。
+
+构造函数只接受已规整的容量，所以要在任意请求值上使用 spate，先调用本函数：
+`spsc::spate<T> q(spsc::spate_round_up(n));`。
 
 **为什么下限是 2**：容量 1 时取模退化为恒定索引，无法区分「空」与「满」，
 所以不存在「容量 1 也正确」的规整方式。
@@ -381,10 +384,10 @@ void demo_round_up() {
 [[nodiscard]] constexpr bool spate_valid_capacity(spate_size_type n) noexcept;
 ```
 
-**效果**：判断 `n` 是否**已经**是一个规整好的容量：`n >= 2` 且是 2 的幂。
+**效果**：判断 `n` 是否**已经**是一个合法的容量：`n >= 2` 且是 2 的幂。
 
-注意它不判断「构造会不会成功」——构造函数现在接受任意容量并自动规整
-（见 [`spate_round_up`](#62-spate_round_up)）。这个函数用于校验一个**已存在的**容量值，
+构造函数要求容量满足本谓词；任意请求值请先经 [`spate_round_up`](#62-spate_round_up) 规整。
+这个函数用于校验一个**已存在的**容量值，
 例如 `q.capacity()` 的返回值，或用 `static_assert` 检查编译期常量。
 
 **参数**：`n` —— 待检查的容量（元素个数）。无前置条件。
@@ -407,7 +410,7 @@ void demo_valid_capacity() {
     static_assert(!spsc::spate_valid_capacity(1));
     static_assert(!spsc::spate_valid_capacity(3));
 
-    // 任意请求都会被规整，构造后的 capacity() 一定满足这个谓词
+    // 构造要求 capacity 满足这个谓词
     spsc::spate<int> q(1000);
     static_assert(spsc::spate_valid_capacity(1024));
     (void)q;
@@ -509,18 +512,17 @@ explicit spate(size_type capacity);
 
 **效果**（按执行顺序）：
 
-1. 成员初始化：`cap_ = spate_round_up(capacity)`、`mask_ = cap_ - 1`。
-2. 溢出检查：若请求量超过 `2^(bits-1)`（`bits = sizeof(size_type) * 8`），`std::bit_ceil` 的结果不可表示
-   （标准规定此时是 UB），因此先拦截并 `throw std::length_error(...)`；若定义了 `SPSC_SPATE_NO_EXCEPTIONS`，
-   改为 `std::abort()`。
+1. 成员初始化：`cap_ = capacity`、`mask_ = cap_ - 1`。
+2. 容量校验：`spate_valid_capacity(capacity)` 为假（不是 2 的幂，或小于 2）时
+   `throw std::invalid_argument(...)`；若定义了 `SPSC_SPATE_NO_EXCEPTIONS`，改为 `std::abort()`。
 3. 分配缓冲区：`::operator new(sizeof(T) * cap_, std::align_val_t{buf_alignment})`，其中
    `buf_alignment = max(alignof(T), 64)`。此时**不构造**任何元素，`buf_` 指的是未初始化存储。
 
 构造完成后队列为空：`pending() == 0`、`available() == 0`、`empty() == true`、`size_approx() == 0`、
 两个关闭标志均为 `false`。
 
-**参数**：`capacity` —— 请求的槽位数（不是字节数）。任意值都接受：会被向上规整到最小的 2 的幂，
-且不小于 2（`0`/`1` 都规整为 `2`）。实际容量用 [`capacity()`](#101-capacity) 读取。
+**参数**：`capacity` —— 槽位数（不是字节数）。必须是 2 的幂且不小于 2；任意请求值请先用
+[`spate_round_up`](#62-spate_round_up) 规整，例如 `spsc::spate<T> q(spsc::spate_round_up(n));`。
 
 **返回值**：不适用（构造函数）。
 
@@ -528,7 +530,7 @@ explicit spate(size_type capacity);
 
 | 场景 | 行为 |
 | --- | --- |
-| 请求量大到无法规整，未定义 `SPSC_SPATE_NO_EXCEPTIONS` | 抛 `std::length_error`（`<stdexcept>`），对象未构造 |
+| 容量非法，未定义 `SPSC_SPATE_NO_EXCEPTIONS` | 抛 `std::invalid_argument`（`<stdexcept>`），对象未构造 |
 | 同上，但定义了 `SPSC_SPATE_NO_EXCEPTIONS` | `std::abort()`，进程立即终止 |
 | 内存分配失败 | 由 `::operator new` 决定（通常抛 `std::bad_alloc`）；`SPSC_SPATE_NO_EXCEPTIONS` 不影响这一条 |
 
@@ -541,8 +543,8 @@ explicit spate(size_type capacity);
 
 **前置条件 / 后置条件**：
 
- - 前置：无（任意 `capacity` 都会被规整）；若要在两条线程中使用，构造必须发生在两端启动之前。
- - 后置：队列为空；两端都尚未开始；`capacity()` 返回向上规整后的值（`>= 2` 且为 2 的幂）。
+ - 前置：`capacity` 满足 [`spate_valid_capacity`](#63-spate_valid_capacity)；若要在两条线程中使用，构造必须发生在两端启动之前。
+ - 后置：队列为空；两端都尚未开始；`capacity()` 返回传入值。
 
 **示例**
 
@@ -552,15 +554,13 @@ explicit spate(size_type capacity);
 #include <stdexcept>
 
 void demo_construct() {
-    spsc::spate<int> q(8);        // 已是 2 的幂：capacity() == 8
-    spsc::spate<int> rounded(3);  // 规整为 4，不抛异常
-    (void)rounded;
+    spsc::spate<int> q(8);   // 2 的幂：capacity() == 8
 
     bool rejected = false;
     try {
-        spsc::spate<int> huge(SIZE_MAX);   // 无法规整：抛 length_error
-        (void)huge;
-    } catch (const std::length_error&) {
+        spsc::spate<int> bad(3);   // 不是 2 的幂：抛 invalid_argument
+        (void)bad;
+    } catch (const std::invalid_argument&) {
         rejected = true;
     }
     (void)rejected;   // 未定义 SPSC_SPATE_NO_EXCEPTIONS 时为 true
@@ -1534,9 +1534,9 @@ void demo_close_from_consumer() {
 [[nodiscard]] size_type capacity() const noexcept;
 ```
 
-**效果**：返回向上规整后的容量 `cap_`（构造参数向上取整到 2 的幂，下限 2）。
+**效果**：返回构造时校验过的容量 `cap_`，恒等于传入值。
 
-**参数**：无。**返回值**：`size_type`，等于构造参数向上规整到的 2 的幂（`>= 2`）。
+**参数**：无。**返回值**：`size_type`，等于构造参数（已保证是 2 的幂，`>= 2`）。
 
 **内存序**：不适用。**0 个原子操作**（`cap_` 构造后不再改变，读它不涉及跨线程通信）。
 
@@ -1875,7 +1875,7 @@ void demo_size_approx() {
 
 - 所有结论逐条由 [`include/spsc/spate.hpp`](../include/spsc/spate.hpp) 的代码推出，未做推测；
 - 所有 `cpp` 示例片段都被抽取出来，以 `g++ 16.2 -std=c++23 -Wall -Wextra -Werror` 编译通过；
- - `SPSC_SPATE_NO_EXCEPTIONS` 路径以 `-DSPSC_SPATE_NO_EXCEPTIONS -fno-exceptions` 单独编译并运行验证（无法规整的容量 → 进程终止）；
+ - `SPSC_SPATE_NO_EXCEPTIONS` 路径以 `-DSPSC_SPATE_NO_EXCEPTIONS -fno-exceptions` 单独编译并运行验证（非法容量 → 进程终止）；
 - 行为断言（`empty`/`available`/`prefetch` 返回值、`peek` 的惰性开窗、`drain` 空窗口仍 `release`、
   `reserve` 覆盖 `reserved_`、`size_approx` 忽略未 flush 与未 release、`~spate` 销毁未消费元素）
   以独立探针程序逐条验证；

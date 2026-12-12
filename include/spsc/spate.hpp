@@ -1,4 +1,4 @@
-// spsc::spate — throughput-first bounded SPSC ring, as a SINGLE object.
+﻿// spsc::spate — throughput-first bounded SPSC ring, as a SINGLE object.
 //
 // Batched-flush/prefetch on a fixed-capacity ring: shared-memory traffic is paid
 // once per BATCH instead of once per element:
@@ -85,7 +85,6 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
-#include <limits>
 #include <memory>
 #include <new>
 #include <stdexcept>
@@ -119,13 +118,14 @@ using spate_size_type = std::size_t;
 
 // 把请求容量向上取整到最小的 2 的幂，且不小于 2。
 //
+// 构造函数只接受已规整的容量，所以要在任意请求值上使用 spate，先调用本函数：
+//   spsc::spate<T> q(spsc::spate_round_up(n));
 // 用 std::bit_ceil 而不是手写循环：GCC/Clang/MSVC 都把它编译成一条
 // lzcnt/bsr 指令（O(1)），没有分支。0 与 1 都规整到 2 —— 容量 1 无法区分
-// 「空」和「满」，所以下面不再需要单独拒绝它。
+// 「空」和「满」。
 //
 // 前置：n <= 2^(bits-1)（bits = sizeof(size_type) * 8）。更大时 bit_ceil 的
-// 结果不可表示，标准规定是 UB；构造函数用 round_up_within_range() 先拦下来，
-// 直接调用本函数则需要调用方自己保证。
+// 结果不可表示，标准规定是 UB，调用方需要自己保证。
 [[nodiscard]] constexpr spate_size_type spate_round_up(spate_size_type n) noexcept {
     return n < 2 ? spate_size_type{2} : std::bit_ceil(n);
 }
@@ -147,16 +147,14 @@ public:
     using value_type = T;
     using size_type = spate_size_type;
 
-    // 请求容量会被向上取整到最小的 2 的幂（且 >= 2）。
-    // 想确认实际容量请用 capacity()。
+    // 容量必须是 2 的幂且 >= 2：环形索引用 mask 定位，这是硬约束。
+    // 任意请求值请先用 spate_round_up() 规整；非法容量抛 std::invalid_argument。
     explicit spate(size_type capacity)
-        : cap_(round_up_within_range(capacity)), mask_(cap_ - 1) {
-        // 请求量超出可表示的索引范围时无法规整；这是唯一还会失败的情形
-        // （正常用法不会触发）。
-        if (cap_ == 0) {
+        : cap_(capacity), mask_(capacity - 1) {
+        if (!spate_valid_capacity(capacity)) {
 #if !defined(SPSC_SPATE_NO_EXCEPTIONS)
-            throw std::length_error(
-                "spsc::spate: capacity is too large to round up");
+            throw std::invalid_argument(
+                "spsc::spate: capacity must be a power of two and at least 2");
 #else
             std::abort();
 #endif
@@ -402,15 +400,6 @@ public:
 private:
     static constexpr unsigned kProducerClosed = 1u << 0;
     static constexpr unsigned kConsumerClosed = 1u << 1;
-
-    // std::bit_ceil 在结果不可表示时是 UB：超过 2^(bits-1) 的请求一律先拦下，
-    // 返回 0（0 不是合法容量，因此不会与正常结果混淆）交给构造函数报错。
-    [[nodiscard]] static constexpr spate_size_type round_up_within_range(
-        spate_size_type n) noexcept {
-        constexpr spate_size_type max_ok =
-            spate_size_type{1} << (std::numeric_limits<spate_size_type>::digits - 1);
-        return n > max_ok ? spate_size_type{0} : spate_round_up(n);
-    }
 
     // 缓冲区按其元素类型的真实对齐要求分配，下限 64B（缓存行）。
     static constexpr spate_size_type buf_alignment =

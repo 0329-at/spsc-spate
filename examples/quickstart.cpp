@@ -3,13 +3,13 @@
 // 编译运行：
 //   xmake run spate_quickstart
 // 或不用构建系统：
-//   g++ -std=c++23 -O2 -Iinclude examples/quickstart.cpp -o quickstart && ./quickstart
+//   g++ -std=c++23 -O2 -Iinclude examples/quickstart.cpp -o quickstart -lstdc++exp && ./quickstart
 #include <spsc/spate.hpp>
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
+#include <print>
 #include <thread>
 #include <vector>
 
@@ -47,6 +47,6 @@ int main() {
     q.close();                                         // 必须在生产者线程调用
     consumer.join();
 
-    std::printf("received = %llu\n", static_cast<unsigned long long>(received));
+    std::println("received = {}", received);
     return received == kTotal ? 0 : 1;
 }
