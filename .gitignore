@@ -19,3 +19,5 @@ compile_commands.json
 /bench_opt*/
 _smoke/
 /_smoke/
+# 转换 SHA-256 前的 SHA-1 仓库备份
+/.git.sha1-backup/
