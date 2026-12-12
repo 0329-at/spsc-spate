@@ -71,6 +71,9 @@ jobs:
   windows:
     name: Windows / MSVC
     runs-on: windows-latest
+    permissions:
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@v4
       - uses: xmake-io/github-action-setup-xmake@v1
@@ -78,8 +81,22 @@ jobs:
           xmake-version: latest
       - name: Configure
         run: xmake f -c -y -m release --toolchain=msvc
-      - name: Build (library, tests, examples)
-        run: xmake build -y spate_gtest spate_quickstart spate_patterns
+      - name: Build examples
+        shell: pwsh
+        run: |
+          xmake build -y spate_quickstart spate_patterns 2>&1 | Tee-Object build-examples.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build-examples.log -Tail 40 | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
+      - name: Build tests
+        shell: pwsh
+        run: |
+          xmake build -y spate_gtest 2>&1 | Tee-Object build-gtest.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build-gtest.log -Tail 60 | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
       - name: Unit tests
         run: xmake run spate_gtest
       - name: Examples
