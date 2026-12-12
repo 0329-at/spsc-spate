@@ -1,6 +1,6 @@
 ﻿[简体中文](README.zh-CN.md) | English
 
-[![CI](https://github.com/0329-at/spate/actions/workflows/ci.yml/badge.svg)](https://github.com/0329-at/spate/actions/workflows/ci.yml)
+[![CI](https://github.com/0329-at/spsc-spate/actions/workflows/ci.yml/badge.svg)](https://github.com/0329-at/spsc-spate/actions/workflows/ci.yml)
 
 # spsc::spate
 
