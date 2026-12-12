@@ -28,7 +28,7 @@ struct Quote {
 void consume(const Quote&) {}   // 业务处理：示例里什么都不做
 
 // ---- 4.1 单元素 ----
-std::uint64_t single_element(spsc::spate<std::uint64_t>& q, std::uint64_t v) {
+std::uint64_t single_element(auto& q, std::uint64_t v) {
     if (q.push(v)) q.flush();          // 只在成功时发布；失败时不要再 flush
     std::uint64_t sum = 0;
     std::uint64_t out = 0;
@@ -39,30 +39,30 @@ std::uint64_t single_element(spsc::spate<std::uint64_t>& q, std::uint64_t v) {
 }
 
 // ---- 4.2 批量写 ----
-std::size_t bulk_write(spsc::spate<Quote>& q, const std::vector<Quote>& batch) {
+std::size_t bulk_write(auto& q, const std::vector<Quote>& batch) {
     const std::size_t k = q.write(batch.data(), batch.size());  // 只拷贝，不发布
     if (k != 0) q.flush();
     return k;                                                   // 0 表示环满
 }
 
-std::size_t bulk_fill(spsc::spate<Quote>& q, const std::vector<Quote>& batch) {
+std::size_t bulk_fill(auto& q, const std::vector<Quote>& batch) {
     return q.fill(batch.data(), batch.size());                  // write + flush
 }
 
 // ---- 4.3 批量读 ----
-std::size_t bulk_read(spsc::spate<Quote>& q, std::vector<Quote>& dst) {
+std::size_t bulk_read(auto& q, std::vector<Quote>& dst) {
     if (q.prefetch() == 0) return 0;
     const std::size_t k = q.read(dst.data(), dst.size());       // 不超过已开窗口
     q.release();
     return k;
 }
 
-std::size_t bulk_drain(spsc::spate<Quote>& q, std::vector<Quote>& dst) {
+std::size_t bulk_drain(auto& q, std::vector<Quote>& dst) {
     return q.drain(dst.data(), dst.size());                     // prefetch + read + release
 }
 
 // ---- 4.4 零拷贝 ----
-std::uint64_t zero_copy(spsc::spate<std::uint64_t>& q) {
+std::uint64_t zero_copy(auto& q) {
     std::size_t n = 0;
     if (std::uint64_t* p = q.reserve(4, n); p != nullptr) {
         for (std::size_t i = 0; i < n; ++i) p[i] = i + 1;
@@ -80,14 +80,14 @@ std::uint64_t zero_copy(spsc::spate<std::uint64_t>& q) {
 }
 
 // ---- 4.5 关闭协商 ----
-void producer_finish(spsc::spate<Quote>& q) { q.close(); }
+void producer_finish(auto& q) { q.close(); }
 
-bool consumer_should_stop(spsc::spate<Quote>& q) {
+bool consumer_should_stop(auto& q) {
     if (q.prefetch() != 0) return false;   // 还有数据：先取完
     return q.producer_closed();            // 取完 + 生产者已结束
 }
 
-void consumer_finish(spsc::spate<Quote>& q) { q.close_from_consumer(); }
+void consumer_finish(auto& q) { q.close_from_consumer(); }
 
 } // namespace
 
@@ -96,7 +96,7 @@ int main() {
 
     // 4.1 单元素：连续三次 push + flush + pop
     {
-        spsc::spate<std::uint64_t> q(8);
+        spsc::spate<std::uint64_t, 8> q;
         std::uint64_t total = 0;
         for (std::uint64_t v = 10; v < 13; ++v) total += single_element(q, v);
         std::println("[4.1] single = {} (expect 33)", total);
@@ -105,7 +105,7 @@ int main() {
 
     // 4.2 批量写
     {
-        spsc::spate<Quote> q(64);
+        spsc::spate<Quote, 64> q;
         std::vector<Quote> batch(16);
         for (std::size_t i = 0; i < batch.size(); ++i) batch[i] = Quote{i, 100.0 + double(i)};
         const std::size_t written = bulk_write(q, batch);   // write 不发布
@@ -129,7 +129,7 @@ int main() {
 
     // 4.4 零拷贝：写入 4 个后原地读出
     {
-        spsc::spate<std::uint64_t> q(8);
+        spsc::spate<std::uint64_t, 8> q;
         const std::uint64_t sum = zero_copy(q);
         std::println("[4.4] zero-copy sum = {} (expect 10)", sum);
         failures += (sum == 10) ? 0 : 1;
@@ -137,7 +137,7 @@ int main() {
 
     // 4.5 关闭协商
     {
-        spsc::spate<Quote> q(8);
+        spsc::spate<Quote, 8> q;
         producer_finish(q);
         const bool stop = consumer_should_stop(q);
         consumer_finish(q);

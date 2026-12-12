@@ -1,4 +1,4 @@
-﻿// spsc::spate — throughput-first bounded SPSC ring, as a SINGLE object.
+// spsc::spate — throughput-first bounded SPSC ring, as a SINGLE object.
 //
 // Batched-flush/prefetch on a fixed-capacity ring: shared-memory traffic is paid
 // once per BATCH instead of once per element:
@@ -117,10 +117,26 @@ namespace spsc {
 
 using spate_size_type = std::size_t;
 
+namespace detail {
+
+// 编译期容量：缓冲区内联在对象里，不触碰堆。
+template <class T, spate_size_type N>
+struct ring_storage {
+    static constexpr spate_size_type capacity = N;
+    static constexpr spate_size_type mask = N - 1;
+    static constexpr spate_size_type alignment = alignof(T) > 64 ? alignof(T) : 64;
+
+    alignas(alignment) std::byte data[sizeof(T) * N];
+
+    [[nodiscard]] T* buf() noexcept { return reinterpret_cast<T*>(data); }
+};
+
+} // namespace detail
+
 // 把请求容量向上取整到最小的 2 的幂，且不小于 2。
 //
-// 构造函数只接受已规整的容量，所以要在任意请求值上使用 spate，先调用本函数：
-//   spsc::spate<T> q(spsc::spate_round_up(n));
+// 容量是编译期模板参数，任意请求值可以先在编译期规整：
+//   spsc::spate<T, spsc::spate_round_up(n)> q;
 // 用 std::bit_ceil 而不是手写循环：GCC/Clang/MSVC 都把它编译成一条
 // lzcnt/bsr 指令（O(1)），没有分支。0 与 1 都规整到 2 —— 容量 1 无法区分
 // 「空」和「满」。
@@ -137,55 +153,35 @@ using spate_size_type = std::size_t;
 }
 
 // 吞吐优先的有界 SPSC 环形队列。单一对象，两端用不同的方法。
-template <class T>
+//
+//   spsc::spate<T, N>    编译期容量 N（2 的幂，>= 2），缓冲区内联在对象里，零堆分配
+template <class T, spate_size_type N>
 class alignas(SPSC_SPATE_SEPARATION) spate {
     static_assert(std::is_nothrow_destructible_v<T>,
                   "spsc::spate<T>: T must have a nothrow destructor");
     static_assert(std::is_nothrow_move_constructible_v<T>,
                   "spsc::spate<T>: T must be nothrow move constructible");
+    static_assert(spate_valid_capacity(N),
+                  "spsc::spate<T, N>: N must be a power of two and at least 2");
+    static_assert(N <= std::numeric_limits<spate_size_type>::max() / sizeof(T),
+                  "spsc::spate<T, N>: N * sizeof(T) overflows size_type");
 
 public:
     using value_type = T;
     using size_type = spate_size_type;
+    using storage_type = detail::ring_storage<T, N>;
 
-    // 容量必须是 2 的幂且 >= 2：环形索引用 mask 定位，这是硬约束。
-    // 任意请求值请先用 spate_round_up() 规整；非法容量抛 std::invalid_argument。
-    explicit spate(size_type capacity)
-        : cap_(capacity), mask_(capacity - 1) {
-        if (!spate_valid_capacity(capacity)) {
-#if !defined(SPSC_SPATE_NO_EXCEPTIONS)
-            throw std::invalid_argument(
-                "spsc::spate: capacity must be a power of two and at least 2");
-#else
-            std::abort();
-#endif
-        }
-        // 缓冲区大小是 capacity * sizeof(T)；乘法溢出时必须拒绝，否则
-        // ::operator new 会拿到一个回绕后的过小长度（例如回绕成 0）。
-        if (capacity > std::numeric_limits<size_type>::max() / sizeof(T)) {
-#if !defined(SPSC_SPATE_NO_EXCEPTIONS)
-            throw std::length_error(
-                "spsc::spate: capacity * sizeof(T) overflows size_type");
-#else
-            std::abort();
-#endif
-        }
-        // 缓冲区对齐要同时满足 64B（cache line 起步）与 alignof(T)。
-        // 只写 64 的话，alignof(T) > 64 的类型（如 alignas(128) 的结构）会得到
-        // 不足以容纳 T 的地址，reserve()/write() 返回的指针不可用。
-        buf_ = static_cast<T*>(::operator new(sizeof(T) * cap_,
-                                             std::align_val_t{buf_alignment}));
-    }
+    // 容量、存储都在编译期确定：缓冲区内联在对象里，零堆分配。
+    spate() : storage_{} {}
 
     ~spate() {
         // 销毁所有已构造但尚未被消费的元素：已消费区间是 [0, ccursor_)，
         // 已构造区间是 [0, pcursor_)。
         if constexpr (!std::is_trivially_destructible_v<T>) {
             for (size_type i = ccursor_; i != pcursor_; ++i) {
-                std::destroy_at(buf_ + (i & mask_));
+                std::destroy_at(storage_.buf() + (i & storage_.mask));
             }
         }
-        ::operator delete(static_cast<void*>(buf_), std::align_val_t{buf_alignment});
     }
 
     spate(const spate&) = delete;
@@ -200,14 +196,14 @@ public:
     [[nodiscard]] bool push(const T& v) noexcept {
         // 窗口耗尽才是慢路径；稳态下这个分支从不进入。
         if (pcursor_ == plimit_ && !refill()) [[unlikely]] return false;
-        std::construct_at(buf_ + (pcursor_ & mask_), v);
+        std::construct_at(storage_.buf() + (pcursor_ & storage_.mask), v);
         ++pcursor_;
         return true;
     }
 
     [[nodiscard]] bool push(T&& v) noexcept {
         if (pcursor_ == plimit_ && !refill()) [[unlikely]] return false;
-        std::construct_at(buf_ + (pcursor_ & mask_), std::move(v));
+        std::construct_at(storage_.buf() + (pcursor_ & storage_.mask), std::move(v));
         ++pcursor_;
         return true;
     }
@@ -252,12 +248,12 @@ public:
         if (pcursor_ == plimit_ && !refill()) { out_n = 0; return nullptr; }
         size_type room = plimit_ - pcursor_;
         if (n > room) n = room;
-        const size_type idx = pcursor_ & mask_;
-        const size_type contig = cap_ - idx;          // 到缓冲区末尾的连续长度
+        const size_type idx = pcursor_ & storage_.mask;
+        const size_type contig = storage_.capacity - idx;          // 到缓冲区末尾的连续长度
         if (n > contig) n = contig;
         out_n = n;
         reserved_ = n;
-        return n ? buf_ + idx : nullptr;
+        return n ? storage_.buf() + idx : nullptr;
     }
 
     // 确认已写入 k 个元素，推进生产者游标。不发布，仍需 flush()。
@@ -299,7 +295,7 @@ public:
     [[nodiscard]] bool pop(T& out) noexcept {
         // 窗口读尽才是慢路径。
         if (ccursor_ == cwindow_) [[unlikely]] return false;
-        T* const p = buf_ + (ccursor_ & mask_);
+        T* const p = storage_.buf() + (ccursor_ & storage_.mask);
         if constexpr (std::is_nothrow_move_assignable_v<T>) {
             out = std::move(*p);
         } else {
@@ -357,12 +353,12 @@ public:
             if (ccursor_ == cwindow_) { out_n = 0; return nullptr; }
         }
         size_type avail = cwindow_ - ccursor_;
-        const size_type idx = ccursor_ & mask_;
-        const size_type contig = cap_ - idx;
+        const size_type idx = ccursor_ & storage_.mask;
+        const size_type contig = storage_.capacity - idx;
         if (avail > contig) avail = contig;
         out_n = avail;
         peeked_ = avail;
-        return avail ? buf_ + idx : nullptr;
+        return avail ? storage_.buf() + idx : nullptr;
     }
 
     // 消费 k 个元素，推进消费者游标。不归还空间，仍需 release()。
@@ -394,7 +390,7 @@ public:
 
     // ===================== shared queries =====================
 
-    [[nodiscard]] size_type capacity() const noexcept { return cap_; }
+    [[nodiscard]] size_type capacity() const noexcept { return storage_.capacity; }
     [[nodiscard]] bool empty() const noexcept { return ccursor_ == cwindow_; }
     [[nodiscard]] size_type available() const noexcept { return cwindow_ - ccursor_; }
     [[nodiscard]] bool producer_closed() const noexcept {
@@ -409,7 +405,7 @@ public:
         const size_type t = tail_.load(std::memory_order_relaxed);
         const size_type h = head_.load(std::memory_order_relaxed);
         const size_type n = t - h;
-        return n > cap_ ? cap_ : n;
+        return n > storage_.capacity ? storage_.capacity : n;
     }
 
 private:
@@ -423,38 +419,38 @@ private:
     // 冷路径：窗口耗尽时重新读取消费者位置，重算可写上界。
     [[nodiscard]] SPSC_SPATE_NOINLINE bool refill() noexcept {
         const size_type head = head_.load(std::memory_order_acquire);
-        if (pcursor_ - head >= cap_) return false;   // 环满
-        plimit_ = head + cap_;
+        if (pcursor_ - head >= storage_.capacity) return false;   // 环满
+        plimit_ = head + storage_.capacity;
         return pcursor_ != plimit_;
     }
 
     // 环形缓冲的批量搬运必须处理回绕：从 idx 开始的 k 个元素可能在缓冲区
-    // 末尾被截断，因此拆成两段。单元素路径用 & mask_ 定位，不受影响。
+    // 末尾被截断，因此拆成两段。单元素路径用 & storage_.mask 定位，不受影响。
     void copy_in(const T* src, size_type k) noexcept {
-        const size_type idx = pcursor_ & mask_;
-        const size_type first = (cap_ - idx) < k ? (cap_ - idx) : k;
+        const size_type idx = pcursor_ & storage_.mask;
+        const size_type first = (storage_.capacity - idx) < k ? (storage_.capacity - idx) : k;
         if constexpr (std::is_trivially_copyable_v<T>) {
             // 告诉编译器缓冲区的真实对齐（buf_alignment），让它走对齐的向量路径。
-            T* const dst = std::assume_aligned<buf_alignment>(buf_);
+            T* const dst = std::assume_aligned<buf_alignment>(storage_.buf());
             std::memcpy(dst + idx, src, first * sizeof(T));
             if (first != k) std::memcpy(dst, src + first, (k - first) * sizeof(T));
         } else {
             for (size_type i = 0; i < k; ++i) {
-                std::construct_at(buf_ + ((pcursor_ + i) & mask_), src[i]);
+                std::construct_at(storage_.buf() + ((pcursor_ + i) & storage_.mask), src[i]);
             }
         }
     }
 
     void copy_out(T* dst, size_type k) noexcept {
-        const size_type idx = ccursor_ & mask_;
-        const size_type first = (cap_ - idx) < k ? (cap_ - idx) : k;
+        const size_type idx = ccursor_ & storage_.mask;
+        const size_type first = (storage_.capacity - idx) < k ? (storage_.capacity - idx) : k;
         if constexpr (std::is_trivially_copyable_v<T>) {
-            const T* const src = std::assume_aligned<buf_alignment>(buf_);
+            const T* const src = std::assume_aligned<buf_alignment>(storage_.buf());
             std::memcpy(dst, src + idx, first * sizeof(T));
             if (first != k) std::memcpy(dst + first, src, (k - first) * sizeof(T));
         } else {
             for (size_type i = 0; i < k; ++i) {
-                T* const p = buf_ + ((ccursor_ + i) & mask_);
+                T* const p = storage_.buf() + ((ccursor_ + i) & storage_.mask);
                 if constexpr (std::is_nothrow_move_assignable_v<T>) {
                     dst[i] = std::move(*p);
                 } else {
@@ -465,10 +461,8 @@ private:
         }
     }
 
-    // ---- configuration (never mutated) ----
-    size_type cap_;
-    size_type mask_;
-    T* buf_;
+    // ---- storage: inline for spate<T, N>, heap-backed for spate<T> ----
+    storage_type storage_;
 
     // ---- consumer-owned boundary: written by consumer, read by producer ----
     alignas(SPSC_SPATE_SEPARATION) std::atomic<size_type> head_{0};

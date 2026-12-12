@@ -4,7 +4,7 @@
 
 # spsc::spate
 
-`spsc::spate<T>` 是**有界单生产者/单消费者环形队列**，为**吞吐**而设计：单一对象、单头文件、零依赖、
+`spsc::spate<T, N>` 是**有界单生产者/单消费者环形队列**，为**吞吐**而设计：单一对象、单头文件、零依赖、
 无锁无等待。它以「批量发布、批量归还」的方式工作，使跨核同步的成本**每批只付一次，而不是每个元素付一次**。
 
 它面向数据面流水线——一条线程尽可能快地把数据推过去，另一条尽可能快地把数据取走：行情分发、
@@ -18,7 +18,7 @@
 #include <thread>
 
 int main() {
-    spsc::spate<std::uint64_t> q(1024);   // 一个对象：栈上或堆上都行
+    spsc::spate<std::uint64_t, 1024> q;   // 一个对象：栈上或堆上都行
 
     std::thread producer([&] {
         for (std::uint64_t i = 0; i < 1000; ++i) {
@@ -46,7 +46,7 @@ int main() {
 | 属性 | 值 |
 | --- | --- |
 | 拓扑 | SPSC —— 严格一个生产者线程、一个消费者线程 |
-| 容量 | 有界环；容量必须是 2 的幂（下限 2） |
+| 容量 | 编译期模板参数 `N`（2 的幂，下限 2）；缓冲区内联在对象里 |
 | 等待 | 无：所有调用立即返回（`false` / `0`），轮询策略由调用方决定 |
 | 原子操作 | 每元素写入 0 次、读取 0 次；每批 1 次 release store + 1 次 acquire load |
 | 拷贝 | 可选：`write`/`read` 拷贝，`reserve`/`commit` + `peek`/`advance` 原地读写 |
@@ -171,7 +171,7 @@ int main() {
     constexpr std::size_t kBatch = 256;
     constexpr std::uint64_t kTotal = 1'000'000;
 
-    spsc::spate<std::uint64_t> q(kCap);
+    spsc::spate<std::uint64_t, kCap> q;
     std::uint64_t received = 0;
 
     std::thread consumer([&] {
@@ -228,7 +228,7 @@ g++ -std=c++23 -O2 -Iinclude examples/quickstart.cpp -o quickstart -lstdc++exp &
 ### 4.1 单元素：`push` / `flush` + `prefetch` / `pop` / `release`
 
 ```cpp
-std::uint64_t single_element(spsc::spate<std::uint64_t>& q, std::uint64_t v) {
+std::uint64_t single_element(auto& q, std::uint64_t v) {
     if (q.push(v)) q.flush();          // 写成功才发布；失败时不要补 flush
     std::uint64_t sum = 0, out = 0;
     if (q.prefetch() == 0) return 0;   // 窗口里没有可见数据
@@ -244,13 +244,13 @@ std::uint64_t single_element(spsc::spate<std::uint64_t>& q, std::uint64_t v) {
 ### 4.2 批量写：`write` / `fill`
 
 ```cpp
-std::size_t bulk_write(spsc::spate<Quote>& q, const std::vector<Quote>& batch) {
+std::size_t bulk_write(auto& q, const std::vector<Quote>& batch) {
     const std::size_t k = q.write(batch.data(), batch.size());  // 只搬入，不发布
     if (k != 0) q.flush();
     return k;                                                  // 0 表示环满
 }
 
-std::size_t bulk_fill(spsc::spate<Quote>& q, const std::vector<Quote>& batch) {
+std::size_t bulk_fill(auto& q, const std::vector<Quote>& batch) {
     return q.fill(batch.data(), batch.size());                 // write + flush
 }
 ```
@@ -262,14 +262,14 @@ std::size_t bulk_fill(spsc::spate<Quote>& q, const std::vector<Quote>& batch) {
 ### 4.3 批量读：`read` / `drain`
 
 ```cpp
-std::size_t bulk_read(spsc::spate<Quote>& q, std::vector<Quote>& dst) {
+std::size_t bulk_read(auto& q, std::vector<Quote>& dst) {
     if (q.prefetch() == 0) return 0;
     const std::size_t k = q.read(dst.data(), dst.size());      // 不超过已开窗口
     q.release();
     return k;
 }
 
-std::size_t bulk_drain(spsc::spate<Quote>& q, std::vector<Quote>& dst) {
+std::size_t bulk_drain(auto& q, std::vector<Quote>& dst) {
     return q.drain(dst.data(), dst.size());                    // prefetch + read + release
 }
 ```
@@ -282,7 +282,7 @@ std::size_t bulk_drain(spsc::spate<Quote>& q, std::vector<Quote>& dst) {
 ### 4.4 零拷贝：`reserve` / `commit` + `peek` / `advance`
 
 ```cpp
-void zero_copy(spsc::spate<std::uint64_t>& q) {
+void zero_copy(auto& q) {
     std::size_t n = 0;
     if (std::uint64_t* p = q.reserve(256, n); p != nullptr && n != 0) {
         for (std::size_t i = 0; i < n; ++i) p[i] = i;
@@ -313,18 +313,18 @@ void zero_copy(spsc::spate<std::uint64_t>& q) {
 
 ```cpp
 // 生产者线程结束时：flush + 置位 kProducerClosed（一次 release store）
-void producer_finish(spsc::spate<Quote>& q) {
+void producer_finish(auto& q) {
     q.close();
 }
 
 // 消费者线程的退出条件：没有可见数据，且生产者已收工
-bool consumer_should_stop(spsc::spate<Quote>& q) {
+bool consumer_should_stop(auto& q) {
     if (q.prefetch() != 0) return false;   // 还有数据，先取走
     return q.producer_closed();            // 已排空 + 生产者收工
 }
 
 // 消费者结束时（可选）：告知生产者「我不会再取数据了」
-void consumer_finish(spsc::spate<Quote>& q) {
+void consumer_finish(auto& q) {
     q.close_from_consumer();
 }
 ```
@@ -345,7 +345,7 @@ void consumer_finish(spsc::spate<Quote>& q) {
 
 | 约束 | 说明 |
 | --- | --- |
-| 容量必须是 2 的幂（且 >= 2） | 环形索引用 mask 定位，这是硬约束；其它值构造时抛 `std::invalid_argument`。若请求值是任意大小，先用 `spate_round_up(n)` 规整 |
+| `N` 必须是 2 的幂（且 >= 2） | 环形索引用 mask 定位，这是硬约束；不满足时编译期 `static_assert` 失败。任意请求值可用 `spate_round_up(n)` 计算 |
 | `capacity >= 4 * batch` | 否则生产端频繁撞满环，吞吐会塌陷（见 5.3） |
 | `T` 必须 nothrow 可析构、nothrow 可移动构造 | 编译期 `static_assert` |
 | 对象 64 B 对齐堆缓冲，自身 `alignas(SPSC_SPATE_SEPARATION)` | 默认 128 B（x86-64 / aarch64 / ppc64），s390x 为 256 B，其它 64 B；用 `-DSPSC_SPATE_SEPARATION=<n>` 覆盖 |
@@ -381,21 +381,6 @@ void consumer_finish(spsc::spate<Quote>& q) {
 - 512 这一档 spate 落后于 LFQueue SPSCQueueBatch（真批量接口）：该档 `prod_full` 计数器
   从 256 档的 5.1 万涨到 207 万，说明 `cap=4096` 只装得下 8 个 512 批，生产端已频繁撞满。
   要么降 batch，要么把 `cap` 提到 `>= 4 * batch`。
-
-### 5.4 实测：容量（`u64`，`batch=64`，ns/元素）
-
-| capacity | **spate** | LFQueue_batch | moodycamel(-emu) | rigtorp(-emu) |
-| --- | --- | --- | --- | --- |
-| 16 | 13.6 | 15.3 | 17.1 | 24.6 |
-| 64 | 4.94 | 6.47 | 12.4 | 19.4 |
-| 256 | 3.72 | 2.02 | 11.4 | 15.1 |
-| 1024 | 1.84 | 2.49 | 9.15 | 14.9 |
-| 4096 | 1.89 | 1.87 | 8.32 | 14.8 |
-| 16384 | 1.85 | 2.31 | 8.37 | 13.2 |
-
-`cap` 从 1024 往后基本平坦（1.8–1.9 ns），再大只增加缓存占用与生产者延迟，不再提吞吐。
-头文件注释记录的另一组测量上：`cap=4096`、`batch 256–512` 可达 ~0.6 ns/元素，
-而 `cap=256` 时任何 batch 都在 2.6 ns 以上（2.6–4.4 ns）。**趋势与这里的表一致，绝对值差一档。**
 
 ### 5.5 一批该攒多大
 
@@ -463,7 +448,7 @@ if (q.push(v)) { q.flush(); }       // 只有真的写入了才发布
 
 | 陷阱 | 说明 |
 | --- | --- |
-| 容量为 0、1 或不是 2 的幂 | 构造时抛 `std::invalid_argument`：环形容量必须是 2 的幂（下限 2），且容量 1 无法区分「空」与「满」 |
+| `N` 小于 2 或不是 2 的幂 | 类内 `static_assert` 报错：环形容量必须是 2 的幂（下限 2），且 1 无法区分「空」与「满」 |
 | 两端方法混用 | 在生产者线程调 `prefetch` / `release`，或在消费者线程调 `flush` / `push`，都是 UB（非原子数据竞争） |
 | 零拷贝越界 | `commit(k)` 的 `k` 不得大于 `reserve` 返回的长度；`advance(k)` 同理。debug 下断言，release 下静默破坏协议 |
 | `size_approx()` 不是长度 | 它读两个共享游标且各自 `relaxed`，只作观测（日志/监控），不可用于正确性判断 |
@@ -494,10 +479,10 @@ if (q.push(v)) { q.flush(); }       // 只有真的写入了才发布
 
  - [`formal/genmc/README.md`](formal/genmc/README.md) — 协议模型、六条不变量的纸面证明、用例矩阵（含批量与零拷贝路径）与阴性对照
 
-### 8.2 GoogleTest：84 个用例
+### 8.2 GoogleTest：82 个用例
 
 `test/spate_gtest_api.cpp` 按公开 API 分组（Capacity / Visibility / Bounds / Wrap / Bulk /
-ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite、84 个用例，
+ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite、82 个用例，
 其中四类不变量各有用例独立断言：
 
 | 不变量 | 断言方式 |
@@ -513,7 +498,7 @@ ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded），11 个 suite
 # 安装头文件库（写出 dist/include/spsc/spate.hpp）
 xmake install -o dist
 
-# 84 个 API 正确性用例（0.1 s 量级）；`xmake run` 会自动构建
+# 82 个 API 正确性用例（0.1 s 量级）；`xmake run` 会自动构建
 xmake run spate_gtest
 
 # 七组基准，按需筛选（基准不参与默认构建）
@@ -537,7 +522,6 @@ xmake run spate_patterns
 | --- | --- | --- |
 | `Bulk/` | 批量大小 1–512 | `u64`，`cap=4096` |
 | `Elems/` | 元素大小 `u8`/`u64`/32 B/64 B/128 B | `batch in {64, 256}` |
-| `Cap/` | 容量 16–16384 | `u64`，`batch=64` |
 | `ZC/` | 零拷贝 vs `write`/`read` | `u64`/64 B/128 B，`batch in {64, 256}` |
 | `Rtt/` | 单元素 ping-pong 往返 | `u64`，`cap=4096` |
 | `Mismatch/` | 生产快、消费慢（消费端注入忙等） | 每元素 0/40/160 参考周期 |
@@ -579,13 +563,13 @@ xmake run spate_patterns
 | 数字 | 来源 |
 | --- | --- |
 | 0.17 ns / 3.9 ns 成本分解、`+35%`（37→55 ns）、`cap=256` 2.6–4.4 ns、`cap=4096` ~0.6 ns、零拷贝 1.9×/1.5×/1.2× | `include/spsc/spate.hpp` 头部注释记录的实测 |
-| 5.3 / 5.4 / 2 节所有表格（Bulk、Cap、ZC、Rtt） | `bench/spate_gbench.cpp`（命令见下），`manual_time`，每组 `min_time=0.15 s`，取 gbench 上报的 `ns_per_elem` / `ns_per_rtt` |
+| 5.3 / 2 节所有表格（Bulk、ZC、Rtt） | `bench/spate_gbench.cpp`（命令见下），`manual_time`，每组 `min_time=0.15 s`，取 gbench 上报的 `ns_per_elem` / `ns_per_rtt` |
 | 全部表格在多维度套件上的交叉校验 | `bench/results_dimensions.csv`（4 轮中位数）与 `bench/results_dimensions_raw.csv`（逐轮原始值），均来自 `bench/compare_dimensions.cpp` |
 | GenMC 执行数 | `formal/genmc/README.md` 的用例矩阵 |
-| 84 用例 / 11 个 suite | `xmake run spate_gtest` 的实际输出（`84 tests from 11 test suites ran`、`[  PASSED  ] 84 tests`）；Linux/macOS 为 86，多出 2 个越界死亡测试 |
+| 82 用例 / 11 个 suite | `xmake run spate_gtest` 的实际输出（`82 tests from 11 test suites ran`、`[  PASSED  ] 82 tests`）；Linux/macOS 为 84，多出 2 个越界死亡测试 |
 
 ```sh
-xmake run spate_gbench --benchmark_filter='Bulk/|Cap/'
+xmake run spate_gbench --benchmark_filter=Bulk
 xmake run spate_gbench --benchmark_filter='Rtt/|ZC/'
 ```
 
@@ -599,7 +583,7 @@ xmake run spate_gbench --benchmark_filter='Rtt/|ZC/'
 
 | 方法 | 返回 | 说明 |
 | --- | --- | --- |
-| `explicit spate(size_type capacity)` | — | 容量必须是 2 的幂（最小 2）；其它值抛 `std::invalid_argument`，任意请求可用 `spate_round_up(n)` 先规整 |
+| `spate()` | — | 容量是模板参数 `N`；缓冲区内联在对象里，无堆分配 |
 | `bool push(const T&)` / `bool push(T&&)` | 是否写入 | 不发布；环满返回 `false` |
 | `size_type write(const T* src, size_type n)` | 实际写入数 | 不发布；可能部分成功 |
 | `size_type fill(const T* src, size_type n)` | 实际写入数 | `write + flush` |
@@ -626,7 +610,7 @@ xmake run spate_gbench --benchmark_filter='Rtt/|ZC/'
 
 | 方法 | 说明 |
 | --- | --- |
-| `capacity()` | 构造时给定的容量 |
+| `capacity()` | 编译期容量 `N` |
 | `empty()` / `available()` | 消费者侧窗口状态 |
 | `size_approx()` | 粗略长度，仅观测，不用于正确性 |
 | `producer_closed()` / `consumer_closed()` | 关闭标志（`acquire` 读） |

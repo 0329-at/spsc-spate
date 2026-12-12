@@ -1,11 +1,10 @@
-﻿// bench/compare_dimensions.cpp
+// bench/compare_dimensions.cpp
 // 额外维度的 SPSC 交叉对比基准（与 bench/spate_gbench.cpp 互补）。
 //
 // 覆盖的新维度：
 //   elemsize        元素大小 1/8/32/64/128 字节：每元素成本与有效带宽 GB/s
 //   elemsize_bulk   同一组元素大小，但走 16 元素批量，观察大元素下流式拷贝的收益
 //   bulk            批量大小 1..512 扫描（固定容量 1024），找批量收益拐点
-//   capacity        容量 2..65536 宽扫描（u64），观察缓存效应与容量断崖
 //   mismatch_pfast  生产者快/消费者慢：队列满时的背压、失败率、忙等 CPU 占用
 //   mismatch_cfast  消费者快/生产者慢：队列空时的饥饿、空转 CPU 占用
 //   latency         往返 ping-pong 延迟分位数 p50/p90/p99/p99.9/max
@@ -453,14 +452,17 @@ bool check_value(const T& v, u64 i) {
 // 仍占可观比例；取 512 时消费者要等很久才能攒满一批，端到端延迟和启动爬坡变差。
 constexpr std::size_t kAdaptiveBatch = 64;
 
+// spate 的容量是编译期模板参数；本套件统一用 1024。
+constexpr std::size_t kCap = 1024;
+
 template <class T>
 struct lib_spsc {
     static constexpr bool native_bulk = true;
-    spsc::spate<T> q;
+    spsc::spate<T, kCap> q;
     std::size_t pending_ = 0;     // 已写入但还没 flush 的元素数
     std::size_t unreleased_ = 0;  // 已消费但还没 release 的元素数
 
-    explicit lib_spsc(std::size_t cap) : q(cap) {}
+    explicit lib_spsc(std::size_t /*cap*/) : q{} {}
 
     bool push(const T& v) {
         if (!q.push(v)) {
@@ -1070,8 +1072,6 @@ mismatch_result measure_mismatch(std::size_t cap, double window_s, u64 slow_cycl
 
 // ------------------------------------------------------------ 维度构建 ----
 
-constexpr std::size_t kCap = 1024;
-
 template <class T, class L>
 void add_tp_case(std::vector<bench_case>& cs, const char* dim, const char* lib, const std::string& x,
                  std::size_t cap, std::size_t n, int prod_core, int cons_core) {
@@ -1237,20 +1237,6 @@ void run_bulk_dim(int p, int c, int warmup, int rounds) {
         add_bulk_case<u64, lib_lfqueue_batch<u64>>(cs, "bulk", "LFQueue_batch", x, kCap, n, b, p, c);
     }
     run_cases("bulk: 批量大小扫描 (u64, cap=1024)", cs, warmup, rounds);
-}
-
-void run_capacity_dim(int p, int c, int warmup, int rounds) {
-    std::vector<bench_case> cs;
-    const std::size_t n = 500'000;
-    const std::size_t caps[] = {2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 4096, 16384, 65536};
-    for (std::size_t cap : caps) {
-        const std::string x = std::to_string(cap);
-        add_tp_case<u64, lib_spsc<u64>>(cs, "capacity", "spsc", x, cap, n, p, c);
-        add_tp_case<u64, lib_rigtorp<u64>>(cs, "capacity", "rigtorp", x, cap, n, p, c);
-        add_tp_case<u64, lib_moodycamel<u64>>(cs, "capacity", "moodycamel", x, cap, n, p, c);
-        add_tp_case<u64, lib_lfqueue<u64>>(cs, "capacity", "LFQueue", x, cap, n, p, c);
-    }
-    run_cases("capacity: 容量宽扫描 (u64)", cs, warmup, rounds);
 }
 
 void run_latency_dim(int p, int c, int warmup, int rounds) {
@@ -1432,9 +1418,6 @@ int main(int argc, char** argv) {
     }
     if (want("bulk")) {
         run_bulk_dim(p, c, warmup, rounds);
-    }
-    if (want("capacity")) {
-        run_capacity_dim(p, c, warmup, rounds);
     }
     if (want("mismatch") || want("mismatch_pfast") || want("mismatch_cfast")) {
         run_mismatch_dim(p, c, warmup, rounds);

@@ -4,7 +4,7 @@
 
 # spsc::spate
 
-`spsc::spate<T>` is a **bounded single-producer/single-consumer ring queue** built for **throughput**:
+`spsc::spate<T, N>` is a **bounded single-producer/single-consumer ring queue** built for **throughput**:
 one object, one header, zero dependencies, lock-free and wait-free. It publishes in batches and returns
 slots in batches, so cross-core synchronization is paid **once per batch instead of once per element**.
 
@@ -20,7 +20,7 @@ queues are 14–19 % faster, and that trade-off is deliberate (see §6).
 #include <thread>
 
 int main() {
-    spsc::spate<std::uint64_t> q(1024);   // one object, on the stack or on the heap
+    spsc::spate<std::uint64_t, 1024> q;   // one object, on the stack or on the heap
 
     std::thread producer([&] {
         for (std::uint64_t i = 0; i < 1000; ++i) {
@@ -48,7 +48,7 @@ int main() {
 | Property | Value |
 | --- | --- |
 | Topology | SPSC — exactly one producer thread and one consumer thread |
-| Capacity | Bounded ring; the capacity must be a power of two (minimum 2) |
+| Capacity | Compile-time template parameter `N` (power of two, minimum 2); the buffer is embedded in the object |
 | Waiting | None: every call returns immediately (`false` / `0`); polling is the caller's policy |
 | Atomics | 0 per element to write and to read; 1 release store + 1 acquire load per batch |
 | Copy | Optional: `write`/`read` copy, `reserve`/`commit` + `peek`/`advance` write and read in place |
@@ -179,7 +179,7 @@ int main() {
     constexpr std::size_t kBatch = 256;
     constexpr std::uint64_t kTotal = 1'000'000;
 
-    spsc::spate<std::uint64_t> q(kCap);
+    spsc::spate<std::uint64_t, kCap> q;
     std::uint64_t received = 0;
 
     std::thread consumer([&] {
@@ -237,7 +237,7 @@ single runnable program (`xmake run spate_patterns`). They assume `Quote` is a m
 ### 4.1 Single element: `push` / `flush` + `prefetch` / `pop` / `release`
 
 ```cpp
-std::uint64_t single_element(spsc::spate<std::uint64_t>& q, std::uint64_t v) {
+std::uint64_t single_element(auto& q, std::uint64_t v) {
     if (q.push(v)) q.flush();          // publish only on success; do not add a flush on failure
     std::uint64_t sum = 0, out = 0;
     if (q.prefetch() == 0) return 0;   // nothing visible in the window
@@ -254,13 +254,13 @@ for the occasional single element.
 ### 4.2 Batch write: `write` / `fill`
 
 ```cpp
-std::size_t bulk_write(spsc::spate<Quote>& q, const std::vector<Quote>& batch) {
+std::size_t bulk_write(auto& q, const std::vector<Quote>& batch) {
     const std::size_t k = q.write(batch.data(), batch.size());  // copies in only, does not publish
     if (k != 0) q.flush();
     return k;                                                  // 0 means the ring is full
 }
 
-std::size_t bulk_fill(spsc::spate<Quote>& q, const std::vector<Quote>& batch) {
+std::size_t bulk_fill(auto& q, const std::vector<Quote>& batch) {
     return q.fill(batch.data(), batch.size());                 // write + flush
 }
 ```
@@ -273,14 +273,14 @@ succeed** because the ring is full, so the caller has to advance its own cursor 
 ### 4.3 Batch read: `read` / `drain`
 
 ```cpp
-std::size_t bulk_read(spsc::spate<Quote>& q, std::vector<Quote>& dst) {
+std::size_t bulk_read(auto& q, std::vector<Quote>& dst) {
     if (q.prefetch() == 0) return 0;
     const std::size_t k = q.read(dst.data(), dst.size());      // never more than the open window
     q.release();
     return k;
 }
 
-std::size_t bulk_drain(spsc::spate<Quote>& q, std::vector<Quote>& dst) {
+std::size_t bulk_drain(auto& q, std::vector<Quote>& dst) {
     return q.drain(dst.data(), dst.size());                    // prefetch + read + release
 }
 ```
@@ -294,7 +294,7 @@ version `drain` directly. `drain` pays only 1 `acquire load` + 1 `release store`
 ### 4.4 Zero-copy: `reserve` / `commit` + `peek` / `advance`
 
 ```cpp
-void zero_copy(spsc::spate<std::uint64_t>& q) {
+void zero_copy(auto& q) {
     std::size_t n = 0;
     if (std::uint64_t* p = q.reserve(256, n); p != nullptr && n != 0) {
         for (std::size_t i = 0; i < n; ++i) p[i] = i;
@@ -326,18 +326,18 @@ types must go through the construct/destruct path of `push` / `write`). Two hard
 
 ```cpp
 // when the producer thread finishes: flush + set kProducerClosed (one release store)
-void producer_finish(spsc::spate<Quote>& q) {
+void producer_finish(auto& q) {
     q.close();
 }
 
 // the consumer's exit condition: no visible data, and the producer has finished
-bool consumer_should_stop(spsc::spate<Quote>& q) {
+bool consumer_should_stop(auto& q) {
     if (q.prefetch() != 0) return false;   // there is still data: take it first
     return q.producer_closed();            // drained + producer finished
 }
 
 // when the consumer finishes (optional): tell the producer "I will not take any more data"
-void consumer_finish(spsc::spate<Quote>& q) {
+void consumer_finish(auto& q) {
     q.close_from_consumer();
 }
 ```
@@ -359,7 +359,7 @@ that).
 
 | Constraint | Explanation |
 | --- | --- |
-| The capacity must be a power of two (at least 2) | The ring indexes slots with a mask, so this is a hard requirement; any other value throws `std::invalid_argument`. When the request arrives as an arbitrary size, call `spate_round_up(n)` first |
+| `N` must be a power of two (at least 2) | The ring indexes slots with a mask, so this is a hard requirement; a non-conforming `N` fails a compile-time `static_assert`. For an arbitrary request, compute it with `spate_round_up(n)` |
 | `capacity >= 4 * batch` | Otherwise the producer keeps hitting a full ring and throughput collapses (see 5.3) |
 | `T` must be nothrow destructible and nothrow move constructible | compile-time `static_assert` |
 | The object uses a 64 B-aligned heap buffer and is itself `alignas(SPSC_SPATE_SEPARATION)` | 128 B by default (x86-64 / aarch64 / ppc64), 256 B on s390x, 64 B elsewhere; override with `-DSPSC_SPATE_SEPARATION=<n>` |
@@ -399,23 +399,6 @@ that).
   `cap=4096` holds only 8 batches of 512 and the producer is already hitting a full ring frequently.
   Either lower the batch, or raise `cap` to `>= 4 * batch`.
 
-### 5.4 Measured: capacity (`u64`, `batch=64`, ns/element)
-
-| capacity | **spate** | LFQueue_batch | moodycamel(-emu) | rigtorp(-emu) |
-| --- | --- | --- | --- | --- |
-| 16 | 13.6 | 15.3 | 17.1 | 24.6 |
-| 64 | 4.94 | 6.47 | 12.4 | 19.4 |
-| 256 | 3.72 | 2.02 | 11.4 | 15.1 |
-| 1024 | 1.84 | 2.49 | 9.15 | 14.9 |
-| 4096 | 1.89 | 1.87 | 8.32 | 14.8 |
-| 16384 | 1.85 | 2.31 | 8.37 | 13.2 |
-
-`cap` is basically flat from 1024 on (1.8–1.9 ns); anything larger only adds cache footprint and
-producer latency and no longer raises throughput. On the other machine recorded in the header comment
-with `cap=4096` and `batch 256–512` it reaches ~0.6 ns/element, whereas with `cap=256`
-any batch is above 2.6 ns (2.6–4.4 ns). **The trend agrees with the table here; the absolute values are
-one level apart.**
-
 ### 5.5 How big should one batch be
 
 The lower bound of `batch` is set by the crossover point between "fixed cost per batch / variable cost
@@ -434,7 +417,6 @@ plain alternatives; that is an explicit design trade-off:
 | --- | --- | --- |
 | Single-element ping-pong (request/response, one round trip per round) | 250.6 ns/round trip (rigtorp 210.7, moodycamel 219.2, LFQueue 315.5) | 14–19% behind, **no advantage**. Using it only pays for an extra layer of batch bookkeeping |
 | A loop with `batch = 1` | 46.5 ns/element, moodycamel 12.9 in the same column (about 3.6× apart) | one `flush` per element, i.e. degraded to element-at-a-time publication, the worst possible usage |
-| Very small capacity (`cap = 16`) | 13.6 ns/element (1.9 with `cap=4096` under the same conditions) | the producer keeps hitting a full ring and the batch amortization is eaten up |
 | Multiple producers / multiple consumers | — | this is an SPSC queue; the protocol does not support it |
 | Need blocking semantics (wait when full, wait when empty) | — | every API is non-blocking; the waiting policy is up to the caller |
 | Need unbounded growth | — | the capacity is fixed; a full ring means `false` / `0` |
@@ -493,7 +475,7 @@ queue, it is not a property of the queue.
 
 | Pitfall | Explanation |
 | --- | --- |
-| Capacity 0, 1 or not a power of two | throws `std::invalid_argument` on construction: the ring needs a power-of-two size of at least 2, and capacity 1 cannot distinguish "empty" from "full" |
+| `N` below 2 or not a power of two | the `static_assert` in the class fires: the ring needs a power-of-two size of at least 2, and N = 1 cannot distinguish "empty" from "full" |
 | Mixing the methods of the two ends | calling `prefetch` / `release` on the producer thread, or `flush` / `push` on the consumer thread, is UB (a non-atomic data race) |
 | Zero-copy out of bounds | the `k` in `commit(k)` must not exceed the length returned by `reserve`; the same holds for `advance(k)`. It asserts in debug and silently corrupts the protocol in release |
 | `size_approx()` is not a length | it reads both shared cursors with `relaxed` and is for observation only (logging/monitoring); it must not be used for correctness decisions |
@@ -525,10 +507,10 @@ Details:
 
  - [`formal/genmc/README.md`](formal/genmc/README.md) — the protocol model, the paper proof of the six invariants, the case matrices (including the batch and zero-copy paths) and the negative controls
 
-### 8.2 GoogleTest: 84 test cases
+### 8.2 GoogleTest: 82 test cases
 
 `test/spate_gtest_api.cpp` is grouped by public API (Capacity / Visibility / Bounds / Wrap / Bulk /
-ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded): 11 suites, 84 test cases, and four
+ZeroCopy / Lifetime / Close / Observer / Randomized / Threaded): 11 suites, 82 test cases, and four
 classes of invariants are each asserted by their own cases:
 
 | Invariant | How it is asserted |
@@ -544,7 +526,7 @@ classes of invariants are each asserted by their own cases:
 # install the header-only library (writes dist/include/spsc/spate.hpp)
 xmake install -o dist
 
-# the 84 API correctness cases (on the order of 0.1 s); `xmake run` builds on demand
+# the 82 API correctness cases (on the order of 0.1 s); `xmake run` builds on demand
 xmake run spate_gtest
 
 # seven benchmark groups, filtered as needed (benchmarks stay out of the default build)
@@ -570,7 +552,6 @@ The seven angles of the benchmark (one `BENCHMARK` group each, selectable by pre
 | --- | --- | --- |
 | `Bulk/` | batch size 1–512 | `u64`, `cap=4096` |
 | `Elems/` | element size `u8`/`u64`/32 B/64 B/128 B | `batch in {64, 256}` |
-| `Cap/` | capacity 16–16384 | `u64`, `batch=64` |
 | `ZC/` | zero-copy vs `write`/`read` | `u64`/64 B/128 B, `batch in {64, 256}` |
 | `Rtt/` | single-element ping-pong round trip | `u64`, `cap=4096` |
 | `Mismatch/` | fast producer, slow consumer (busy-wait injected on the consumer side) | 0/40/160 reference cycles per element |
@@ -614,13 +595,13 @@ Every number in this document has a source; there are no estimates:
 | Number | Source |
 | --- | --- |
 | the 0.17 ns / 3.9 ns cost breakdown, `+35%` (37→55 ns), `cap=256` 2.6–4.4 ns, `cap=4096` ~0.6 ns, zero-copy 1.9×/1.5×/1.2× | measurements recorded in the header comment of `include/spsc/spate.hpp` |
-| all tables in 5.3 / 5.4 / section 2 (Bulk, Cap, ZC, Rtt) | `bench/spate_gbench.cpp` (commands below), `manual_time`, `min_time=0.15 s` per group, taking the `ns_per_elem` / `ns_per_rtt` reported by gbench |
+| all tables in 5.3 / section 2 (Bulk, ZC, Rtt) | `bench/spate_gbench.cpp` (commands below), `manual_time`, `min_time=0.15 s` per group, taking the `ns_per_elem` / `ns_per_rtt` reported by gbench |
 | cross-check of every table on the multi-dimension suite | `bench/results_dimensions.csv` (4-round medians) and `bench/results_dimensions_raw.csv` (per-round values), both from `bench/compare_dimensions.cpp` |
 | GenMC execution counts | the case matrices in `formal/genmc/README.md` |
-| 84 test cases / 11 suites | the actual output of `xmake run spate_gtest` (`84 tests from 11 test suites ran`, `[  PASSED  ] 84 tests`); on Linux/macOS it is 86, adding the two out-of-bounds death tests |
+| 82 test cases / 11 suites | the actual output of `xmake run spate_gtest` (`82 tests from 11 test suites ran`, `[  PASSED  ] 82 tests`); on Linux/macOS it is 84, adding the two out-of-bounds death tests |
 
 ```sh
-xmake run spate_gbench --benchmark_filter='Bulk/|Cap/'
+xmake run spate_gbench --benchmark_filter=Bulk
 xmake run spate_gbench --benchmark_filter='Rtt/|ZC/'
 ```
 
@@ -635,7 +616,7 @@ then decide your own `capacity` / `batch`.
 
 | Method | Returns | Notes |
 | --- | --- | --- |
-| `explicit spate(size_type capacity)` | — | the capacity must be a power of two (minimum 2); any other value throws `std::invalid_argument`, and `spate_round_up(n)` computes it from an arbitrary request |
+| `spate()` | — | capacity is the template parameter `N`; the buffer is embedded in the object, no heap allocation |
 | `bool push(const T&)` / `bool push(T&&)` | whether it was written | does not publish; returns `false` when the ring is full |
 | `size_type write(const T* src, size_type n)` | number actually written | does not publish; may partially succeed |
 | `size_type fill(const T* src, size_type n)` | number actually written | `write + flush` |
@@ -662,7 +643,7 @@ then decide your own `capacity` / `batch`.
 
 | Method | Notes |
 | --- | --- |
-| `capacity()` | the capacity given at construction |
+| `capacity()` | the compile-time capacity `N` |
 | `empty()` / `available()` | consumer-side window state |
 | `size_approx()` | rough length, observation only, not for correctness |
 | `producer_closed()` / `consumer_closed()` | close flags (read with `acquire`) |

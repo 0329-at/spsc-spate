@@ -1,6 +1,6 @@
 **语言**：本文档目前只有简体中文版，英文版暂未提供（an English version is not available yet）。
 
-# `spsc::spate<T>` API 参考
+# `spsc::spate<T, N>` API 参考
 
 | 项 | 值 |
 | --- | --- |
@@ -9,10 +9,10 @@
 | 命名空间 | `spsc` |
 | 语言标准 | **C++23**（`std::bit_ceil`、`std::assume_aligned`、`requires`、`std::construct_at`） |
 | 形式化验证记录 | [`formal/genmc/README.md`](../formal/genmc/README.md)（含批量与零拷贝路径） |
-| 行为测试 | [`test/spate_gtest_api.cpp`](../test/spate_gtest_api.cpp)（84 个用例；Linux/macOS 另含 2 个越界死亡测试，共 86） |
+| 行为测试 | [`test/spate_gtest_api.cpp`](../test/spate_gtest_api.cpp)（82 个用例；Linux/macOS 另含 2 个越界死亡测试，共 84） |
 | 可运行示例 | [`examples/quickstart.cpp`](../examples/quickstart.cpp)、[`examples/patterns.cpp`](../examples/patterns.cpp) |
 
-`spsc::spate<T>` 是一个**吞吐优先**的有界单生产者/单消费者（SPSC）环形队列，以单一对象
+`spsc::spate<T, N>` 是一个**吞吐优先**的有界单生产者/单消费者（SPSC）环形队列，以单一对象
 （不是两端各自持有句柄）的形式存在。它的核心设计是把跨核同步的成本从「每元素一次」
 摊薄到「每批一次」：元素级操作 `push` / `pop` **不产生任何原子操作**，只有批次边界上的
 `flush()` 与 `release()` 各产生**一次** release store。
@@ -70,7 +70,7 @@ q.flush()        1 release store         q.release()    1 release store
 | 生产者（仅生产线程） | `push`（两次重载）、`write`、`fill`、`reserve`、`commit`、`flush`、`close`、`pending` |
 | 消费者（仅消费线程） | `prefetch`、`pop`、`read`、`drain`、`peek`、`advance`、`release`、`close_from_consumer` |
 | 查询 | `capacity`、`empty`、`available`、`producer_closed`、`consumer_closed`、`size_approx` |
-| 自由符号 | `spate_valid_capacity`、`spsc::spate_size_type`、`spate<T>::value_type`、`spate<T>::size_type` |
+| 自由符号 | `spate_valid_capacity`、`spsc::spate_size_type`、`spate<T, N>::value_type`、`spate<T, N>::size_type` |
 
 三条最短的正确用法（三条等价式，全文反复引用）：
 
@@ -297,23 +297,19 @@ B4/B5 的检出条件值得记一笔：`CAP=2 ROUNDS=2` **检不出来**（`refi
 
 ## 5. 配置宏
 
-三个宏都是编译期的，必须在包含头文件**之前**定义。
+两个宏都是编译期的，必须在包含头文件**之前**定义。
 
 | 宏 | 默认值 | 作用 | 影响的符号 |
 | --- | --- | --- | --- |
 | `SPSC_SPATE_SEPARATION` | `__s390x__` 为 256；`__x86_64__` / `_M_X64` / `__aarch64__` / `_M_ARM64` / `__powerpc64__` 为 128；其余为 64 | 缓存行分离粒度（字节） | 类本体的 `alignas`，以及每个状态分组的起始对齐 |
 | `SPSC_SPATE_NOINLINE` | MSVC 为 `__declspec(noinline)`；GCC/Clang 为 `__attribute__((noinline))`；否则为空 | 禁止内联 | 只作用于私有冷路径 `refill()`，避免把「重算窗口」的代码挤进 `push` 热路径 |
-| `SPSC_SPATE_NO_EXCEPTIONS` | 未定义 | 去掉构造期的抛异常路径 | `spate(size_type)` 在容量非法（不是 2 的幂或小于 2）时，由 `throw std::invalid_argument` 改为 `std::abort()` |
 
 `SPSC_SPATE_SEPARATION` 的实际效果：对象内部被切成 6 个互相独立对齐的块——
 `cap_/mask_/buf_`、`head_`、`tail_`、`flags_`、生产者组（`pcursor_/plimit_/reserved_`）、
 消费者组（`ccursor_/cwindow_/peeked_/released_`）。在 x86-64（默认 128）上实测
-`sizeof(spsc::spate<int>) == 768`、`alignof == 128`，正好是 6 × 128。
+`sizeof(spsc::spate<int, 8>) == 768`、`alignof == 128`，正好是 6 × 128。
 调小它能省内存，但会让 `head_` 与 `tail_` 落进同一缓存行、彼此冲刷——那正是分离要避免的事。
 
-`SPSC_SPATE_NO_EXCEPTIONS` 只影响容量校验这一处，**不改变** `::operator new` 的失败行为：分配失败时库不做兜底
-（通常仍会走到 `std::bad_alloc` 或 `abort`）。实测：`-DSPSC_SPATE_NO_EXCEPTIONS -fno-exceptions` 下用超出
-非法容量构造，进程立即终止，不返回。构建系统里对应 `xmake f --no_exceptions=y`。
 
 ---
 
@@ -342,7 +338,7 @@ namespace spsc { using spate_size_type = std::size_t; }
 内部用 `std::bit_ceil`，编译器把它展开成一条 `lzcnt`/`bsr`（O(1)，无循环无分支）。
 
 构造函数只接受已规整的容量，所以要在任意请求值上使用 spate，先调用本函数：
-`spsc::spate<T> q(spsc::spate_round_up(n));`。
+`spsc::spate<T, spsc::spate_round_up(n)> q;`。
 
 **为什么下限是 2**：容量 1 时取模退化为恒定索引，无法区分「空」与「满」，
 所以不存在「容量 1 也正确」的规整方式。
@@ -411,34 +407,34 @@ void demo_valid_capacity() {
     static_assert(!spsc::spate_valid_capacity(3));
 
     // 构造要求 capacity 满足这个谓词
-    spsc::spate<int> q(1000);
+    spsc::spate<int, 8> q(1000);
     static_assert(spsc::spate_valid_capacity(1024));
     (void)q;
     }
 }
 ```
 
-**另见**：[`spate(size_type capacity)`](#71-spatesize_type-capacity)、[`capacity`](#101-capacity)。
+**另见**：[`spate()`](#71-spate)、[`capacity`](#101-capacity)。
 
-### 6.3 `spate<T>`（类模板）
+### 6.3 `spate<T, N>`（类模板）
 
 **原型**
 
 ```cpp
 namespace spsc {
 
-template <class T>
+template <class T, spate_size_type N>
 class alignas(SPSC_SPATE_SEPARATION) spate {
     static_assert(std::is_nothrow_destructible_v<T>,
-                  "spsc::spate<T>: T must have a nothrow destructor");
+                  "spsc::spate<T, N>: T must have a nothrow destructor");
     static_assert(std::is_nothrow_move_constructible_v<T>,
-                  "spsc::spate<T>: T must be nothrow move constructible");
+                  "spsc::spate<T, N>: T must be nothrow move constructible");
 
 public:
     using value_type = T;
     using size_type  = spate_size_type;   // == std::size_t
 
-    explicit spate(size_type capacity);
+    spate();
 
     // ... 其余成员函数见第 7-10 节；拷贝/移动操作全部 = delete（见下文）
 };
@@ -452,6 +448,7 @@ public:
 | --- | --- | --- |
 | `std::is_nothrow_destructible_v<T>` | 析构不抛 | 析构函数、`pop()`、`read()`、`copy_out()` 都在 `noexcept` 上下文中销毁元素，抛异常会 `std::terminate` |
 | `std::is_nothrow_move_constructible_v<T>` | 移动构造不抛 | `push(T&&)` 在环内 `construct_at` 时做移动构造；失败则环处于半构造状态且无处回滚 |
+| `spate_valid_capacity(N)` | `N` 是 2 的幂且 >= 2 | 环形索引用 mask 定位；不满足时 `static_assert` 直接编译失败 |
 
 > 精确一点：`push(const T&)` / `write` / `fill` 对**非 trivially copyable** 的 `T` 走的是**拷贝构造**，
 > 而这些函数本身是 `noexcept`。所以这类 `T` 的拷贝构造若抛异常，结果是 `std::terminate`，不是异常传播。
@@ -478,7 +475,7 @@ spate& operator=(spate&&)      = delete;   // 不可移动赋值
 ```
 
 不可拷贝不可移动是设计决定：两端持有的是**同一个对象地址**，拷贝或搬移都会让其中一端指向废弃内存。
-要共享，用 `std::unique_ptr<spate<T>>`，或者把对象放在两端共同的栈作用域里。
+要共享，用 `std::unique_ptr<spate<T, N>>`，或者把对象放在两端共同的栈作用域里。
 
 **示例**
 
@@ -486,13 +483,13 @@ spate& operator=(spate&&)      = delete;   // 不可移动赋值
 #include <type_traits>
 
 void demo_aliases() {
-    static_assert(std::is_same_v<spsc::spate<int>::value_type, int>);
-    static_assert(std::is_same_v<spsc::spate<int>::size_type, std::size_t>);
-    static_assert(!std::is_copy_constructible_v<spsc::spate<int>>);
-    static_assert(!std::is_move_constructible_v<spsc::spate<int>>);
-    static_assert(!std::is_copy_assignable_v<spsc::spate<int>>);
-    static_assert(!std::is_move_assignable_v<spsc::spate<int>>);
-    static_assert(alignof(spsc::spate<int>) >= 64);
+    static_assert(std::is_same_v<spsc::spate<int, 8>::value_type, int>);
+    static_assert(std::is_same_v<spsc::spate<int, 8>::size_type, std::size_t>);
+    static_assert(!std::is_copy_constructible_v<spsc::spate<int, 8>>);
+    static_assert(!std::is_move_constructible_v<spsc::spate<int, 8>>);
+    static_assert(!std::is_copy_assignable_v<spsc::spate<int, 8>>);
+    static_assert(!std::is_move_assignable_v<spsc::spate<int, 8>>);
+    static_assert(alignof(spsc::spate<int, 8>) >= 64);
 }
 ```
 
@@ -502,72 +499,50 @@ void demo_aliases() {
 
 ## 7. 构造与析构
 
-### 7.1 `spate(size_type capacity)`
+### 7.1 `spate()`
 
 **原型**
 
 ```cpp
-explicit spate(size_type capacity);
+spate();
 ```
 
-**效果**（按执行顺序）：
-
-1. 成员初始化：`cap_ = capacity`、`mask_ = cap_ - 1`。
-2. 容量校验：`spate_valid_capacity(capacity)` 为假（不是 2 的幂，或小于 2）时
-   `throw std::invalid_argument(...)`；若定义了 `SPSC_SPATE_NO_EXCEPTIONS`，改为 `std::abort()`。
-3. 分配缓冲区：`::operator new(sizeof(T) * cap_, std::align_val_t{buf_alignment})`，其中
-   `buf_alignment = max(alignof(T), 64)`。此时**不构造**任何元素，`buf_` 指的是未初始化存储。
+**效果**：容量 `N` 与缓冲区都在编译期确定。构造只初始化游标与三个原子成员，**不做任何分配**，
+因此不会抛异常；`N` 不合法时类内 `static_assert` 直接编译失败。
 
 构造完成后队列为空：`pending() == 0`、`available() == 0`、`empty() == true`、`size_approx() == 0`、
 两个关闭标志均为 `false`。
 
-**参数**：`capacity` —— 槽位数（不是字节数）。必须是 2 的幂且不小于 2；任意请求值请先用
-[`spate_round_up`](#62-spate_round_up) 规整，例如 `spsc::spate<T> q(spsc::spate_round_up(n));`。
+**参数**：无。
 
 **返回值**：不适用（构造函数）。
 
-**异常**：
-
-| 场景 | 行为 |
-| --- | --- |
-| 容量非法，未定义 `SPSC_SPATE_NO_EXCEPTIONS` | 抛 `std::invalid_argument`（`<stdexcept>`），对象未构造 |
-| 同上，但定义了 `SPSC_SPATE_NO_EXCEPTIONS` | `std::abort()`，进程立即终止 |
-| 内存分配失败 | 由 `::operator new` 决定（通常抛 `std::bad_alloc`）；`SPSC_SPATE_NO_EXCEPTIONS` 不影响这一条 |
+**异常**：无。
 
 **内存序**：不涉及原子操作。对象内三个 `std::atomic` 成员初始化为 0。但**对象被安全交给两条线程之前，
 必须由调用方建立自己的 happens-before**：最稳的写法是在线程启动之前构造（`std::thread` 的构造本身
 提供必要的同步），或者用 `std::unique_ptr` 在线程启动前传进去。
 
-**复杂度**：O(1) 次分配、O(1) 次容量校验；0 个原子操作。`::operator new` 不做元素初始化，
-因此没有 O(capacity) 的构造循环（真实耗时取决于分配器，通常与请求字节数成正比地映射虚拟页）。
+**复杂度**：O(1)，0 个原子操作，0 次分配。
 
 **前置条件 / 后置条件**：
 
- - 前置：`capacity` 满足 [`spate_valid_capacity`](#63-spate_valid_capacity)；若要在两条线程中使用，构造必须发生在两端启动之前。
- - 后置：队列为空；两端都尚未开始；`capacity()` 返回传入值。
+ - 前置：`N` 满足 [`spate_valid_capacity`](#63-spate_valid_capacity)（编译期已保证）；若要在两条线程中使用，构造必须发生在两端启动之前。
+ - 后置：队列为空；两端都尚未开始；`capacity() == N`。
 
 **示例**
 
 ```cpp
 #include <cstddef>
-#include <cstdint>
-#include <stdexcept>
 
 void demo_construct() {
-    spsc::spate<int> q(8);   // 2 的幂：capacity() == 8
-
-    bool rejected = false;
-    try {
-        spsc::spate<int> bad(3);   // 不是 2 的幂：抛 invalid_argument
-        (void)bad;
-    } catch (const std::invalid_argument&) {
-        rejected = true;
-    }
-    (void)rejected;   // 未定义 SPSC_SPATE_NO_EXCEPTIONS 时为 true
+    spsc::spate<int, 8> q;      // 编译期容量 8
+    static_assert(sizeof(q) >= 8 * sizeof(int));
+    // spsc::spate<int, 3> bad; // 编译失败：N 必须是 2 的幂
 }
 ```
 
-**另见**：[`spate_valid_capacity`](#62-spate_valid_capacity)、[`~spate()`](#72-spate)。
+**另见**：[`spate_valid_capacity`](#63-spate_valid_capacity)、[`~spate()`](#72-spate)。
 
 ### 7.2 `~spate()`
 
@@ -623,7 +598,7 @@ struct Msg {
 
 void demo_destructor() {
     {
-        spsc::spate<Msg> q(8);
+        spsc::spate<Msg, 8> q;
         (void)q.push(Msg("a"));
         (void)q.push(Msg("b"));
         q.flush();
@@ -687,7 +662,7 @@ void demo_destructor() {
 
 ```cpp
 void demo_push_lvalue() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     int v = 42;
     const bool ok = q.push(v);   // 拷贝构造进环；消费者此时看不到
     q.flush();                   // 一次 release store 之后才可见
@@ -786,7 +761,7 @@ size_type write(const T* src, size_type n) noexcept;
 #include <cstddef>
 
 void demo_write() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     const int src[8] = {1, 2, 3, 4, 5, 6, 7, 8};
     const std::size_t k = q.write(src, 8);    // 8：全部写入，仍未发布
     q.flush();
@@ -827,7 +802,7 @@ size_type fill(const T* src, size_type n) noexcept;
 #include <cstddef>
 
 void demo_fill() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     const int src[3] = {7, 8, 9};
     const std::size_t k = q.fill(src, 3);       // 3：写 + 发布，一次调用
     const std::size_t k2 = q.fill(nullptr, 0);  // 0：k == 0，不 flush
@@ -886,7 +861,7 @@ void demo_fill() {
 #include <cstdint>
 
 void demo_reserve() {
-    spsc::spate<std::uint64_t> q(1024);
+    spsc::spate<std::uint64_t, 1024> q;
     std::size_t n = 0;
     std::uint64_t* p = q.reserve(256, n);
     if (p != nullptr) {   // nullptr 等价于 n == 0
@@ -938,7 +913,7 @@ void commit(size_type k) noexcept
 #include <cstddef>
 
 void demo_commit() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     std::size_t n = 0;
     int* p = q.reserve(4, n);   // n == 4
     for (std::size_t i = 0; i < n; ++i) p[i] = static_cast<int>(i);
@@ -985,7 +960,7 @@ happens-before 任何 acquire 读到这个 `tail_` 值的 `prefetch()` / `drain(
 #include <cstddef>
 
 void demo_flush() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     const int src[2] = {1, 2};
     if (q.write(src, 2) != 0) {   // 只有真的写了才发布
         q.flush();                // 一次 release store
@@ -1029,7 +1004,7 @@ RMW 产生 E3 边：`producer_closed()` 的 acquire load 一定能读到该位�
 #include <thread>
 
 void demo_close() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     (void)q.push(1);
     q.close();                       // 先 flush，再置位
     const bool closed = q.producer_closed();   // true
@@ -1068,7 +1043,7 @@ void demo_close() {
 #include <cstddef>
 
 void demo_pending() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     (void)q.push(1);
     (void)q.push(2);
     const std::size_t n = q.pending();   // 2：已写未发布
@@ -1123,7 +1098,7 @@ size_type prefetch() noexcept;
 #include <cstddef>
 
 void demo_prefetch() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     const int src[2] = {1, 2};
     (void)q.fill(src, 2);
 
@@ -1176,7 +1151,7 @@ void demo_prefetch() {
 
 ```cpp
 void demo_pop() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     const int src[2] = {1, 2};
     (void)q.fill(src, 2);
     (void)q.prefetch();     // 必须先开窗
@@ -1234,7 +1209,7 @@ size_type read(T* dst, size_type n) noexcept;
 #include <cstddef>
 
 void demo_read() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     const int src[3] = {1, 2, 3};
     (void)q.fill(src, 3);
 
@@ -1289,7 +1264,7 @@ size_type drain(T* dst, size_type n) noexcept;
 #include <vector>
 
 void demo_drain() {
-    spsc::spate<std::uint64_t> q(64);
+    spsc::spate<std::uint64_t, 64> q;
     const std::uint64_t src[4] = {1, 2, 3, 4};
     (void)q.fill(src, 4);
 
@@ -1348,7 +1323,7 @@ void demo_drain() {
 #include <cstddef>
 
 void demo_peek() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     const int src[3] = {1, 2, 3};
     (void)q.fill(src, 3);
 
@@ -1404,7 +1379,7 @@ void advance(size_type k) noexcept
 #include <cstddef>
 
 void demo_advance() {
-    spsc::spate<int> q(4);
+    spsc::spate<int, 8> q(4);
     const int src[4] = {1, 2, 3, 4};
     (void)q.fill(src, 4);
 
@@ -1460,7 +1435,7 @@ if (ccursor_ != released_) {
 
 ```cpp
 void demo_release() {
-    spsc::spate<int> q(4);
+    spsc::spate<int, 8> q(4);
     const int src[4] = {1, 2, 3, 4};
     (void)q.fill(src, 4);
 
@@ -1504,7 +1479,7 @@ void close_from_consumer() noexcept;
 
 ```cpp
 void demo_close_from_consumer() {
-    spsc::spate<int> q(4);
+    spsc::spate<int, 8> q(4);
     q.close_from_consumer();
 
     const bool closed = q.consumer_closed();    // true
@@ -1534,11 +1509,11 @@ void demo_close_from_consumer() {
 [[nodiscard]] size_type capacity() const noexcept;
 ```
 
-**效果**：返回构造时校验过的容量 `cap_`，恒等于传入值。
+**效果**：返回编译期容量 `N`。
 
-**参数**：无。**返回值**：`size_type`，等于构造参数（已保证是 2 的幂，`>= 2`）。
+**参数**：无。**返回值**：`size_type`，等于模板参数 `N`（已保证是 2 的幂，`>= 2`）。
 
-**内存序**：不适用。**0 个原子操作**（`cap_` 构造后不再改变，读它不涉及跨线程通信）。
+**内存序**：不适用。**0 个原子操作**（`N` 是编译期常量，不涉及跨线程通信）。
 
 **复杂度**：O(1)，0 个原子操作。
 
@@ -1550,13 +1525,13 @@ void demo_close_from_consumer() {
 #include <cstddef>
 
 void demo_capacity() {
-    spsc::spate<int> q(4096);
+    spsc::spate<int, 4096> q;
     const std::size_t cap = q.capacity();   // 4096
     (void)cap;
 }
 ```
 
-**另见**：[`spate(size_type capacity)`](#71-spatesize_type-capacity)、[`size_approx`](#106-size_approx)。
+**另见**：[`spate()`](#71-spate)、[`size_approx`](#106-size_approx)。
 
 ### 10.2 `empty`
 
@@ -1585,7 +1560,7 @@ void demo_capacity() {
 
 ```cpp
 void demo_empty() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     const int src[1] = {1};
     (void)q.fill(src, 1);        // 已发布 1 个
 
@@ -1626,7 +1601,7 @@ void demo_empty() {
 #include <cstddef>
 
 void demo_available() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     const int src[3] = {1, 2, 3};
     (void)q.fill(src, 3);
 
@@ -1662,7 +1637,7 @@ void demo_available() {
 
 ```cpp
 void demo_producer_closed() {
-    spsc::spate<int> q(4);
+    spsc::spate<int, 8> q(4);
     const bool before = q.producer_closed();   // false
     q.close();
     const bool after = q.producer_closed();    // true
@@ -1694,7 +1669,7 @@ void demo_producer_closed() {
 
 ```cpp
 void demo_consumer_closed() {
-    spsc::spate<int> q(4);
+    spsc::spate<int, 8> q(4);
     const bool before = q.consumer_closed();   // false
     q.close_from_consumer();
     const bool after = q.consumer_closed();    // true
@@ -1737,7 +1712,7 @@ void demo_consumer_closed() {
 #include <cstddef>
 
 void demo_size_approx() {
-    spsc::spate<int> q(8);
+    spsc::spate<int, 8> q(8);
     const int src[3] = {1, 2, 3};
     (void)q.write(src, 3);
 
@@ -1873,8 +1848,7 @@ void demo_size_approx() {
 
 - 所有结论逐条由 [`include/spsc/spate.hpp`](../include/spsc/spate.hpp) 的代码推出，未做推测；
 - 所有 `cpp` 示例片段都被抽取出来，以 `g++ 16.2 -std=c++23 -Wall -Wextra -Werror` 编译通过；
- - `SPSC_SPATE_NO_EXCEPTIONS` 路径以 `-DSPSC_SPATE_NO_EXCEPTIONS -fno-exceptions` 单独编译并运行验证（非法容量 → 进程终止）；
-- 行为断言（`empty`/`available`/`prefetch` 返回值、`peek` 的惰性开窗、`drain` 空窗口仍 `release`、
+ - 行为断言（`empty`/`available`/`prefetch` 返回值、`peek` 的惰性开窗、`drain` 空窗口仍 `release`、
   `reserve` 覆盖 `reserved_`、`size_approx` 忽略未 flush 与未 release、`~spate` 销毁未消费元素）
   以独立探针程序逐条验证；
 - 并发语义与[11. 与 GenMC 验证的对应关系](#11-与-genmc-验证的对应关系)所列的穷举验证一致。

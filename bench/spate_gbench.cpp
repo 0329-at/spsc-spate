@@ -1,4 +1,4 @@
-﻿// bench/spate_gbench.cpp
+// bench/spate_gbench.cpp
 //
 // spsc::spate 的多角度 Google Benchmark 交叉对比。对手：
 //   * rigtorp/SPSCQueue           （逐元素即时发布，无 bulk API）
@@ -76,6 +76,9 @@ namespace {
 
 using u64 = std::uint64_t;
 using clock_type = std::chrono::steady_clock;
+
+// spate 的容量是编译期模板参数；基准统一用 4096（README 推荐值）。
+constexpr std::size_t kBulkCap = 4096;
 
 // ------------------------------------------------------------- 环境 -------
 
@@ -263,9 +266,9 @@ template <class T>
 struct ad_spate {
     static constexpr bool native_bulk = true;
     static constexpr bool true_batch = true;
-    spsc::spate<T> q;
+    spsc::spate<T, kBulkCap> q;
 
-    ad_spate(std::size_t cap, std::size_t /*batch*/) : q(cap) {}
+    ad_spate(std::size_t /*cap*/, std::size_t /*batch*/) : q{} {}
 
     bool push1(const T& v) {
         // 单元素往返必须立即发布，否则对端永远看不到；失败时不要发空 flush——
@@ -540,10 +543,10 @@ struct ThroughputCons {
 // spate 零拷贝生产端：reserve / 原地填充 / commit / flush。
 template <class T>
 struct ZcProd {
-    spsc::spate<T>& q;
+    spsc::spate<T, kBulkCap>& q;
     u64 fails = 0;
 
-    explicit ZcProd(spsc::spate<T>& qq) : q(qq) {}
+    explicit ZcProd(spsc::spate<T, kBulkCap>& qq) : q(qq) {}
 
     void run(const Win& w) {
         std::size_t sent = 0;
@@ -567,12 +570,12 @@ struct ZcProd {
 // spate 零拷贝消费端：peek / 原地消费 / advance / release。
 template <class T>
 struct ZcCons {
-    spsc::spate<T>& q;
+    spsc::spate<T, kBulkCap>& q;
     u64 fails = 0;
     u64 bad = 0;
     u64 sink = 0;
 
-    explicit ZcCons(spsc::spate<T>& qq) : q(qq) {}
+    explicit ZcCons(spsc::spate<T, kBulkCap>& qq) : q(qq) {}
 
     void run(const Win& w) {
         std::size_t recv = 0;
@@ -651,7 +654,6 @@ struct RttCons {
 
 constexpr std::size_t kWindowElems = 1u << 16;   // 每个窗口 65536 个元素
 constexpr std::size_t kVerifyElems = 1u << 12;   // 校验预跑 4096 个元素
-constexpr std::size_t kBulkCap = 4096;
 constexpr double kMinT = 0.15;                   // 每个 benchmark 至少 0.15s
 constexpr std::size_t kRttRounds = 1000;         // 延迟窗口的往返次数
 
@@ -702,25 +704,12 @@ static void bm_bulk(benchmark::State& st) {
                                                                      nullptr);
 }
 
-// 3) 容量扫描（batch=64，u64）
-template <class T, class A>
-static void bm_capacity(benchmark::State& st) {
-    init_env_once();
-    const std::size_t cap = static_cast<std::size_t>(st.range(0));
-    const std::size_t batch = 64;
-    A q(cap, batch);
-    ThroughputProd<T, A> prod(q, batch);
-    ThroughputCons<T, A> cons(q, batch);
-    drive_throughput<ThroughputProd<T, A>, ThroughputCons<T, A>, T>(st, prod, cons, batch, 0,
-                                                                     nullptr);
-}
-
 // 4a) 零拷贝（spate 独有的 reserve/commit/peek/advance 路径）
 template <class T>
 static void bm_zc_spate(benchmark::State& st) {
     init_env_once();
     const std::size_t batch = static_cast<std::size_t>(st.range(0));
-    spsc::spate<T> q(kBulkCap);
+    spsc::spate<T, kBulkCap> q;
     ZcProd<T> prod(q);
     ZcCons<T> cons(q);
     drive_throughput<ZcProd<T>, ZcCons<T>, T>(st, prod, cons, batch, 0, nullptr);
@@ -833,20 +822,6 @@ static void bm_stability(benchmark::State& st) {
         ->Unit(benchmark::kMicrosecond)                                        \
         ->MinTime(kMinT)
 
-#define GB_CAP(LIBTAG, ADT)                                                    \
-    BENCHMARK_TEMPLATE(bm_capacity, u64, ADT)                                  \
-        ->Name("Cap/" LIBTAG)                                                  \
-        ->ArgName("cap")                                                       \
-        ->Arg(16)                                                              \
-        ->Arg(64)                                                              \
-        ->Arg(256)                                                             \
-        ->Arg(1024)                                                            \
-        ->Arg(4096)                                                            \
-        ->Arg(16384)                                                           \
-        ->UseManualTime()                                                      \
-        ->Unit(benchmark::kMicrosecond)                                        \
-        ->MinTime(kMinT)
-
 #define GB_ZC_COPY(TYPE, TAG, LIBTAG, ADT)                                     \
     BENCHMARK_TEMPLATE(bm_bulk, TYPE, ADT)                                     \
         ->Name("ZC/" LIBTAG "/" TAG)                                           \
@@ -904,13 +879,6 @@ GB_ELEM(B128, "B128", "LFQueue_batch", ad_lfqueue_batch<B128>);
 GB_ELEM(B128, "B128", "LFQueue-emu", ad_lfqueue<B128>);
 GB_ELEM(B128, "B128", "rigtorp-emu", ad_rigtorp<B128>);
 GB_ELEM(B128, "B128", "moodycamel-emu", ad_moodycamel<B128>);
-
-// ===== 3) 容量扫描：batch=64，u64 =====
-GB_CAP("spate", ad_spate<u64>);
-GB_CAP("LFQueue_batch", ad_lfqueue_batch<u64>);
-GB_CAP("LFQueue-emu", ad_lfqueue<u64>);
-GB_CAP("rigtorp-emu", ad_rigtorp<u64>);
-GB_CAP("moodycamel-emu", ad_moodycamel<u64>);
 
 // ===== 4) 零拷贝 vs 拷贝：T=u64/64B/128B，batch 64/256 =====
 GB_ZC_SPATE(u64, "u64");

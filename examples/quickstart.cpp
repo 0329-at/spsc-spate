@@ -18,7 +18,7 @@ int main() {
     constexpr std::size_t kBatch = 256;
     constexpr std::uint64_t kTotal = 1'000'000;
 
-    spsc::spate<std::uint64_t> q(kCap);
+    spsc::spate<std::uint64_t, kCap> q;
     std::uint64_t received = 0;
 
     std::thread consumer([&] {
