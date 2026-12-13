@@ -932,3 +932,11 @@ GB_STAB("rigtorp-emu", ad_rigtorp<u64>);
 GB_STAB("moodycamel-emu", ad_moodycamel<u64>);
 
 }  // namespace
+// 自带入口：不依赖 benchmark_main，MSVC 与各平台行为一致。
+int main(int argc, char** argv) {
+    benchmark::Initialize(&argc, argv);
+    if (benchmark::ReportUnrecognizedArguments(argc, argv)) return 1;
+    benchmark::RunSpecifiedBenchmarks();
+    benchmark::Shutdown();
+    return 0;
+}

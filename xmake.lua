@@ -70,7 +70,6 @@ if has_package("benchmark") then
     setup_aux_target("spate_gbench", "bench/spate_gbench.cpp")
     target("spate_gbench")
         add_packages("benchmark")
-        add_links("benchmark_main")
         add_defines("BENCHMARK_STATIC_DEFINE")
     add_third_party_includes()
     if is_plat("windows") then
