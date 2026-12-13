@@ -269,6 +269,46 @@ TEST(Bulk, ReadDoesNotFreeSlotsUntilRelease) {
     EXPECT_EQ(q.write_available(), 2u);
 }
 
+// discard：跳过窗口内的元素，不复制出去，但同样要 release 才归还空间。
+// 非平凡析构但可 noexcept 拷贝：用于验证 discard 是否销毁槽内对象。
+struct Counted {
+    int value;
+    static inline int destroyed = 0;
+    explicit Counted(int v) noexcept : value(v) {}
+    Counted(const Counted&) noexcept = default;
+    ~Counted() noexcept { ++destroyed; }
+};
+
+TEST(Bulk, DiscardSkipsWithoutCopyingAndFreesOnlyOnRelease) {
+    IntQueue q;
+    const int src[]{1, 2, 3, 4};
+    ASSERT_EQ(q.write(src, 4), 4u);
+    q.flush();
+    ASSERT_EQ(q.prefetch(), 4u);
+    EXPECT_EQ(q.discard(0), 0u);
+    EXPECT_EQ(q.discard(2), 2u);        // 跳过前两个
+    int out[2]{};
+    ASSERT_EQ(q.read(out, 2), 2u);      // 剩下的仍可读
+    EXPECT_EQ(out[0], 3);
+    EXPECT_EQ(out[1], 4);
+    EXPECT_EQ(q.write_available(), 0u); // 还没 release
+    q.release();
+    EXPECT_EQ(q.write_available(), 4u);
+    EXPECT_EQ(q.discard(1), 0u);        // 窗口已空
+}
+
+TEST(Bulk, DiscardDestroysNonTrivialElements) {
+    spsc::spate<Counted, 4> q;
+    const Counted value{9};
+    ASSERT_EQ(q.write(&value, 1), 1u);
+    q.flush();
+    ASSERT_EQ(q.prefetch(), 1u);
+    const auto before = Counted::destroyed;
+    EXPECT_EQ(q.discard(1), 1u);
+    EXPECT_EQ(Counted::destroyed, before + 1);
+    q.release();
+}
+
 TEST(Bulk, FlushAndReleaseAreIdempotent) {
     IntQueue q;
     const int src[]{5, 6};
@@ -558,6 +598,31 @@ TEST(Close, SizeApproximatesPublishedMinusReleased) {
 
 
 // ======================= Wait：阻塞等待、超时与自动交接 =======================
+// wait_*_until：绝对时间点，循环调用不累积计时误差。
+TEST(Wait, UntilDeadlineExpiredReturnsZeroWithoutProgress) {
+    IntQueue q;
+    int out = 0;
+    const auto past = IntQueue::clock::now() - std::chrono::milliseconds(1);
+    EXPECT_EQ(q.wait_read_until(&out, 1, past), 0u);   // 空且未关闭
+
+    const int src[]{1, 2, 3, 4};
+    ASSERT_EQ(q.write(src, 4), 4u);
+    q.flush();
+    EXPECT_EQ(q.wait_write_until(src, 1, past), 0u);   // 满且未归还
+}
+
+TEST(Wait, UntilDeadlineInTheFutureCompletesOnceThePeerMoves) {
+    IntQueue q;
+    const auto future = IntQueue::clock::now() + std::chrono::seconds(1);
+    const int src[]{7, 8};
+    EXPECT_EQ(q.wait_write_until(src, 2, future), 2u);
+    int out[2]{};
+    EXPECT_EQ(q.wait_read_until(out, 2, future), 2u);
+    EXPECT_EQ(out[0], 7);
+    EXPECT_EQ(out[1], 8);
+    q.release();
+}
+
 TEST(Wait, ZeroLimitReturnsImmediatelyWhenFull) {
     IntQueue q;
     const std::array<int, 4> src{1, 2, 3, 4};

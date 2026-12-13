@@ -50,7 +50,7 @@ jobs:
           xmake run spate_gbench \
             --benchmark_filter='Bulk/spate/|Bulk/LFQueue_batch/' \
             --benchmark_min_time=0.05 \
-            --benchmark_out=bench-linux-x64-gcc.json \
+            --benchmark_out="$GITHUB_WORKSPACE/bench-linux-x64-gcc.json" \
             --benchmark_out_format=json
       - uses: actions/upload-artifact@v4
         if: matrix.cxx == 'g++' && matrix.arch == 'x64'

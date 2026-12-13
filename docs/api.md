@@ -35,8 +35,10 @@ C++23 单头文件。`N` 是不小于 2 的二次幂，全部槽位可用；队�
 | `read(T* dst, n)` | 从当前窗口读出，不归还；`n == 0` 不访问指针 |
 | `read(visitor, n)` | 以 `T&` 原位访问窗口内元素，返回后由队列处理析构 |
 | `release()` | 一次 release store 归还此前的全部消费；游标未动时跳过 |
+| `discard(n)` | 跳过并销毁窗口内前 n 个元素，不复制出去；同样需要 `release()` 才归还空间 |
 | `wait_read(dst 或 visitor, n)` | 先 `prefetch()` 再退避等待；成功后自动 `release()` |
 | `wait_read_time(..., limit)` | 同上，超时返回 `0` |
+| `wait_write_until(..., deadline)` / `wait_read_until(..., deadline)` | 用绝对时间点替代相对时长，循环调用不会累积计时误差 |
 | `finished()` | 已关闭且已读完；先观察关闭，再读最终发布位置 |
 | `request_stop()` | 通知生产者停止，不清空已提交数据 |
 

@@ -85,7 +85,8 @@ q.read([](T& v) noexcept { use(v); }, n);          // 以 T& 原位访问
 
 - `wait_write(src 或 factory, n)`：满环时先 `flush()` 让消费者能推进，再退避等待；写入成功后自动 `flush()`。
 - `wait_read(dst 或 visitor, n)`：先 `prefetch()` 再退避等待；读取成功后自动 `release()`。
-- 带 `_time` 后缀的版本接受 `std::chrono::milliseconds`，超时返回 `0`。
+- 带 `_time` 后缀的版本接受 `std::chrono::milliseconds`，超时返回 `0`；带 `_until` 后缀的版本接受绝对时间点，循环里不会累积计时误差。
+- `discard(n)` 跳过窗口内前 `n` 个元素（协议错误后丢弃损坏记录），不复制出去，但仍需 `release()` 才归还空间。
 - 无限等待必须端到端收尾：`wait_write` 依赖消费者 `request_stop()`，`wait_read` 依赖生产者 `close()`。速率不确定时优先用 `wait_*_time`。
 
 ## 关闭与协作停止

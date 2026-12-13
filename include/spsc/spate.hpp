@@ -76,6 +76,8 @@ class spate {
 public:
     using value_type = T;
     using size_type = std::size_t;
+    using clock = std::chrono::steady_clock;
+    using time_point = clock::time_point;
 
     // 有意不初始化字节缓冲区：元素在首次读取前一定已经构造。
     spate() noexcept {}
@@ -170,6 +172,18 @@ public:
         return accepted;
     }
 
+    // 同上，但接受绝对时间点：循环里反复调用不会累积计时误差。
+    template <class Source>
+        requires writable_source<Source>
+    [[nodiscard]] size_type wait_write_until(Source&& source, size_type count,
+                                             time_point deadline) noexcept {
+        if (count == 0) return 0;
+        if (!await_writable_until(deadline)) return 0;
+        const auto accepted = write(std::forward<Source>(source), count);
+        if (accepted != 0) flush();
+        return accepted;
+    }
+
     // ===================== 消费者 =====================
 
     // 仅消费者：acquire 读取发布位置，打开快照窗口；返回窗口内可读数量。
@@ -209,6 +223,21 @@ public:
             auto* item = live_slot(cursor + i);
             std::invoke(visitor, *item);
             if constexpr (!std::is_trivially_destructible_v<T>) std::destroy_at(item);
+        }
+        consumer_.cursor = cursor + accepted;
+        return accepted;
+    }
+
+    // 仅消费者：跳过并销毁窗口内前 count 个元素，不复制到外部，不归还。
+    [[nodiscard]] size_type discard(size_type count) noexcept {
+        debug_check_releasable();
+        const auto cursor = consumer_.cursor;
+        const auto accepted = readable(count);
+        if (accepted == 0) return 0;
+        if constexpr (!std::is_trivially_destructible_v<T>) {
+            for (size_type i = 0; i < accepted; ++i) {
+                std::destroy_at(live_slot(cursor + i));
+            }
         }
         consumer_.cursor = cursor + accepted;
         return accepted;
@@ -267,8 +296,22 @@ public:
         return accepted;
     }
 
+    // 同上，但接受绝对时间点：循环里反复调用不会累积计时误差。
+    template <class Sink>
+        requires readable_sink<Sink>
+    [[nodiscard]] size_type wait_read_until(Sink&& sink, size_type count,
+                                            time_point deadline) noexcept {
+        if (count == 0) return 0;
+        if (!await_readable_until(deadline)) return 0;
+        const auto accepted = read(std::forward<Sink>(sink), count);
+        if (accepted != 0) release();
+        return accepted;
+    }
+
     // 仅消费者：通知生产者停止；不清空、不中断正在执行的批次。
-    void request_stop() noexcept { consumer_stop_.store(true, std::memory_order_release); }
+    void request_stop() noexcept {
+        consumer_stop_.store(true, std::memory_order_release);
+    }
 
     // 仅生产者：显式观察消费者提前退出的信号。
     [[nodiscard]] bool stop_requested() const noexcept {
@@ -288,6 +331,8 @@ public:
 private:
     // 只使用标准对齐语法，各平台的常见缓存行在此距离内分离。
     static constexpr size_type separation = spate_separation;
+    // 纯让出若干次再睡：短等待不进内核，长等待交给 futex / WaitOnAddress。
+    static constexpr size_type kSpinTries = 64;
     static constexpr size_type storage_alignment =
         alignof(T) > separation ? alignof(T) : separation;
 
@@ -345,37 +390,43 @@ private:
         return requested < ready ? requested : ready;
     }
 
-    static void backoff(size_type tries) noexcept {
-        if (tries < 256) std::this_thread::yield();
-        else std::this_thread::sleep_for(std::chrono::microseconds(50));
-    }
-
     [[nodiscard]] bool await_writable(std::chrono::milliseconds limit) noexcept {
         const bool infinite = limit == std::chrono::milliseconds::max();
-        const auto deadline = infinite ? std::chrono::steady_clock::time_point::max()
-                                       : std::chrono::steady_clock::now() + limit;
+        return await_writable_until(infinite ? time_point::max() : clock::now() + limit);
+    }
+
+    [[nodiscard]] bool await_readable(std::chrono::milliseconds limit) noexcept {
+        const bool infinite = limit == std::chrono::milliseconds::max();
+        return await_readable_until(infinite ? time_point::max() : clock::now() + limit);
+    }
+
+    // 有限超时与无限等待都走退避：MinGW 的原子等待缺少定时版本，混合实现会丢唤醒。
+    [[nodiscard]] bool await_writable_until(time_point deadline) noexcept {
         size_type tries = 0;
         for (;;) {
             // 先发布本地写入，消费者才可能消费并归还空间。
             flush();
             if (writable(1) != 0) return true;
             if (stop_requested()) return false;
-            if (std::chrono::steady_clock::now() >= deadline) return false;
+            if (clock::now() >= deadline) return false;
             backoff(++tries);
         }
     }
 
-    [[nodiscard]] bool await_readable(std::chrono::milliseconds limit) noexcept {
-        const bool infinite = limit == std::chrono::milliseconds::max();
-        const auto deadline = infinite ? std::chrono::steady_clock::time_point::max()
-                                       : std::chrono::steady_clock::now() + limit;
+    [[nodiscard]] bool await_readable_until(time_point deadline) noexcept {
         size_type tries = 0;
         for (;;) {
             if (prefetch() != 0) return true;
             if (finished()) return false;
-            if (std::chrono::steady_clock::now() >= deadline) return false;
+            if (clock::now() >= deadline) return false;
             backoff(++tries);
         }
+    }
+
+    // 有限超时的退避：先让出时间片，持续无进展再短暂睡眠。
+    static void backoff(size_type tries) noexcept {
+        if (tries < 256) std::this_thread::yield();
+        else std::this_thread::sleep_for(std::chrono::microseconds(50));
     }
 
     struct alignas(separation) producer_cache {

@@ -85,7 +85,8 @@ The factory and visitor let **non-copyable and non-movable types** cross the que
 
 - `wait_write(src or factory, n)` flushes pending local writes so the consumer can make room, then backs off; a successful write flushes automatically.
 - `wait_read(dst or visitor, n)` prefetches, backs off, and releases automatically after a successful read.
-- The `_time` variants take `std::chrono::milliseconds` and return `0` on timeout.
+- The `_time` variants take `std::chrono::milliseconds` and return `0` on timeout; the `_until` variants take an absolute time point, so loops do not accumulate drift.
+- `discard(n)` skips the first `n` items of the window without copying them out - useful after a protocol error. Space still comes back only through `release()`.
 - Unbounded waits need an end-to-end exit: `wait_write` depends on `request_stop()`, `wait_read` on `close()`. Prefer `wait_*_time` when the rate is unknown.
 
 ## Shutdown and cooperative stop
