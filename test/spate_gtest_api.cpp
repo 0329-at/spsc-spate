@@ -309,6 +309,37 @@ TEST(Bulk, DiscardDestroysNonTrivialElements) {
     q.release();
 }
 
+// move_write：从非 const 源移动构造，源元素被移空。
+TEST(Bulk, MoveWriteTransfersOwnershipFromTheSource) {
+    spsc::spate<std::unique_ptr<int>, 4> q;
+    std::unique_ptr<int> src[2] = {std::make_unique<int>(1), std::make_unique<int>(2)};
+    ASSERT_EQ(q.move_write(src, 2), 2u);
+    EXPECT_EQ(src[0], nullptr);
+    EXPECT_EQ(src[1], nullptr);
+    q.flush();
+    ASSERT_EQ(q.prefetch(), 2u);
+    std::unique_ptr<int> out[2];
+    ASSERT_EQ(q.read(out, 2), 2u);    // read 走移动赋值
+    EXPECT_EQ(*out[0], 1);
+    EXPECT_EQ(*out[1], 2);
+    q.release();
+}
+
+// copy_read：即使类型可移动，也强制走拷贝赋值。
+TEST(Bulk, CopyReadForcesCopyAssignment) {
+    spsc::spate<AssignProbe<true>, 4> q;
+    AssignProbe<true> in{};
+    in.value = 7;
+    ASSERT_EQ(q.write(&in, 1), 1u);
+    q.flush();
+    ASSERT_EQ(q.prefetch(), 1u);
+    AssignProbe<true> out{};
+    ASSERT_EQ(q.copy_read(&out, 1), 1u);
+    EXPECT_FALSE(out.used_move);       // 明确走拷贝
+    EXPECT_EQ(out.value, 7);
+    q.release();
+}
+
 TEST(Bulk, FlushAndReleaseAreIdempotent) {
     IntQueue q;
     const int src[]{5, 6};

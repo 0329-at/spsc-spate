@@ -122,6 +122,24 @@ public:
         return accepted;
     }
 
+    // 仅生产者：从非 const 源移动构造，源数组元素被移走。可平凡复制时退化为复制。
+    [[nodiscard]] size_type move_write(T* source, size_type count) noexcept
+        requires std::is_nothrow_move_constructible_v<T> {
+        debug_check_writable();
+        const auto cursor = producer_.cursor;
+        const auto accepted = writable(count);
+        if (accepted == 0) return 0;
+        if constexpr (byte_write) {
+            copy_bytes_out(source, cursor, accepted);
+        } else {
+            for (size_type i = 0; i < accepted; ++i) {
+                std::construct_at(raw_slot(cursor + i), std::move(source[i]));
+            }
+        }
+        producer_.cursor = cursor + accepted;
+        return accepted;
+    }
+
     // 仅生产者：原位构造本地前缀，不发布。工厂为实际接纳的元素返回 T 纯右值。
     template <class Factory>
         requires noexcept_factory<Factory>
@@ -212,6 +230,29 @@ public:
         } else {
             for (size_type i = 0; i < accepted; ++i) {
                 extract(target[i], live_slot(cursor + i));
+            }
+        }
+        consumer_.cursor = cursor + accepted;
+        return accepted;
+    }
+
+    // 仅消费者：强制拷贝赋值读出，不移动源元素。
+    [[nodiscard]] size_type copy_read(T* target, size_type count) noexcept
+        requires (byte_copy || std::is_nothrow_copy_assignable_v<T>) {
+        const auto cursor = consumer_.cursor;
+        const auto accepted = readable(count);
+        if (accepted == 0) return 0;
+#ifndef NDEBUG
+        assert(consumer_.window_open && "spate: copy_read before prefetch()");
+#endif
+        debug_check_releasable();
+        if constexpr (byte_copy) {
+            copy_bytes_in(target, cursor, accepted);
+        } else {
+            for (size_type i = 0; i < accepted; ++i) {
+                auto* item = live_slot(cursor + i);
+                target[i] = std::as_const(*item);
+                std::destroy_at(item);
             }
         }
         consumer_.cursor = cursor + accepted;
