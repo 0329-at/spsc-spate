@@ -16,10 +16,14 @@
 #define CAP 2
 #endif
 
+#ifndef ROUNDS
+#define ROUNDS 6
+#endif
+
 namespace {
 using index_type = std::size_t;
 constexpr index_type capacity = CAP;
-static_assert(capacity == 2 || capacity == 4);
+static_assert(capacity == 2 || capacity == 4 || capacity == 8);
 
 #ifdef SPATE_WRAP_CURSOR
 // 首批有 2 个元素，因此所有交错都必须跨过无符号水位的整数上限。
@@ -123,6 +127,11 @@ void produce() {
     assert(write(0) == 0);
     assert(write(2) == 2);
     flush();
+#ifdef SPATE_REPEAT_BOUNDARIES
+    // 边界幂等：重复发布不应改变可见性。
+    flush();
+    flush();
+#endif
     (void)write(1);   // 容量 2，已写满，返回 0
     (void)write(2);
     close();
@@ -130,8 +139,14 @@ void produce() {
 
 void consume() {
     assert(read(0) == 0);
+#ifdef SPATE_REPEAT_BOUNDARIES
+    // 边界幂等：重复开窗与归还不应改变协议。
+    (void)prefetch();
+    release();
+    release();
+#endif
     // 有限尝试消除对公平调度的依赖；先查 finished，使关闭交错可被探索。
-    for (index_type i = 0; i < 6; ++i) {
+    for (index_type i = 0; i < ROUNDS; ++i) {
         if (finished()) {
             observed_done = true;
             return;

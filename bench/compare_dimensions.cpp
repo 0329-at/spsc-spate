@@ -29,6 +29,10 @@
 #include <readerwriterqueue.h>
 #include <ring.hpp> // LFQueue-master/include/ring.hpp
 
+// windows.h 会定义 min/max 宏，破坏 std::min/std::max。
+#ifndef NOMINMAX
+#    define NOMINMAX
+#endif
 #include <windows.h>
 #include <intrin.h>
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 set -euo pipefail
 export LC_ALL=C
 
@@ -7,10 +8,10 @@ checker=${GENMC:-genmc}
 
 # 选项取 GenMC v0.20.0 手册确认的单短横形式；"--" 之后是传给 clang 的编译参数。
 check() {
-    local label=$1 expected=$2 rc=0 log
-    shift 2
+    local label=$1 expected=$2 limit_s=$3 rc=0 log
+    shift 3
     printf '\n=== %s ===\n' "$label"
-    log=$(timeout 180s "$checker" -rc11 -mode=verify --v2 -- \
+    log=$(timeout "${limit_s}s" "$checker" -rc11 -mode=verify --v2 -- \
         -std=c++23 -DSPATE_GENMC "$@" sp_auto_batch.cpp 2>&1) || rc=$?
     printf '%s\n' "$log"
 
@@ -33,8 +34,17 @@ check() {
     return 1
 }
 
+# 容量 2 与 4：正常与逻辑游标回绕。
 for capacity in 2 4; do
-    check "normal-cap-$capacity" pass "-DCAP=$capacity"
-    check "wrap-cap-$capacity" pass "-DCAP=$capacity" -DSPATE_WRAP_CURSOR
+    check "normal-cap-$capacity" pass 90 "-DCAP=$capacity"
+    check "wrap-cap-$capacity" pass 90 "-DCAP=$capacity" -DSPATE_WRAP_CURSOR
 done
-check broken-done-cap-2 fail -DCAP=2 -DSPATE_BROKEN_DONE_ORDER
+
+# 边界幂等：重复 flush / release / prefetch 不得改变协议。
+check "repeat-boundaries-cap-2" pass 90 -DCAP=2 -DSPATE_REPEAT_BOUNDARIES
+
+# 更大容量：部分写入更频繁，状态空间也更大，单独给更长的上限。
+check "normal-cap-8" pass 240 -DCAP=8 -DROUNDS=4
+
+# 阴性对照：必须由目标断言报出。
+check "broken-done-cap-2" fail 90 -DCAP=2 -DSPATE_BROKEN_DONE_ORDER

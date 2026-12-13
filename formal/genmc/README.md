@@ -29,6 +29,10 @@ genmc --v2 -- -std=c++23 -DSPATE_GENMC -DCAP=2 sp_auto_batch.cpp
 genmc --v2 -- -std=c++23 -DSPATE_GENMC -DCAP=4 sp_auto_batch.cpp
 # 逻辑游标回绕：把水位初始化到 SIZE_MAX - 1
 genmc --v2 -- -std=c++23 -DSPATE_GENMC -DCAP=2 -DSPATE_WRAP_CURSOR sp_auto_batch.cpp
+# 边界幂等：重复 flush / prefetch / release
+genmc --v2 -- -std=c++23 -DSPATE_GENMC -DCAP=2 -DSPATE_REPEAT_BOUNDARIES sp_auto_batch.cpp
+# 更大容量：部分写入更频繁，用更少的消费轮次控制状态空间
+genmc --v2 -- -std=c++23 -DSPATE_GENMC -DCAP=8 -DROUNDS=4 sp_auto_batch.cpp
 # 阴性对照：把 finished 的两次读取倒序，应触发过早结束断言
 genmc --v2 -- -std=c++23 -DSPATE_GENMC -DCAP=2 -DSPATE_BROKEN_DONE_ORDER sp_auto_batch.cpp
 ```

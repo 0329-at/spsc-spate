@@ -40,7 +40,6 @@ jobs:
         run: xmake build -y spate_gtest spate_quickstart spate_patterns spate_early_stop
       - name: Unit tests
         run: xmake run spate_gtest
-      - name: Build throughput probes
       - name: Build Google Benchmark suite
         run: xmake build -y spate_gbench
       - name: Benchmark smoke
@@ -156,6 +155,16 @@ jobs:
             $hits = Select-String -Path build-gtest.log -Pattern 'error|fatal C|not found' | Select-Object -First 20
             if ($hits) { $hits | ForEach-Object { Write-Host "::error::$($_.Line)" } }
             else { Get-Content build-gtest.log -Tail 40 | ForEach-Object { Write-Host "::error::$_" } }
+            exit 1
+          }
+      - name: Build Google Benchmark suite
+        shell: pwsh
+        run: |
+          xmake build -y spate_gbench *> build-gbench.log
+          if ($LASTEXITCODE -ne 0) {
+            $hits = Select-String -Path build-gbench.log -Pattern 'error|fatal C|not found' | Select-Object -First 20
+            if ($hits) { $hits | ForEach-Object { Write-Host "::error::$($_.Line)" } }
+            else { Get-Content build-gbench.log -Tail 40 | ForEach-Object { Write-Host "::error::$_" } }
             exit 1
           }
       - name: Unit tests
