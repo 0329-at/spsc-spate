@@ -1,0 +1,43 @@
+name: GenMC
+
+on:
+  push:
+    paths:
+      - "include/**"
+      - "formal/genmc/**"
+      - ".github/workflows/genmc.yml"
+  pull_request:
+    paths:
+      - "include/**"
+      - "formal/genmc/**"
+      - ".github/workflows/genmc.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  auto-batch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # 官方 MPI-SWS/genmc 的 v0.20.0 标签准确指向此提交。
+      GENMC_REV: fab5bba7d9efaf76990227c2f59d62c11c7ea2a3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install LLVM 19 and GCC 14
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends wget gnupg ca-certificates cmake
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc > /dev/null
+          echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-19 main" | sudo tee /etc/apt/sources.list.d/llvm19.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-14 g++-14 clang-19 llvm-19-dev libclang-19-dev libffi-dev zlib1g-dev libedit-dev libzstd-dev
+      - name: Build GenMC v0.20.0
+        run: |
+          git clone --depth 1 --branch v0.20.0 https://github.com/MPI-SWS/genmc.git "$RUNNER_TEMP/genmc-src"
+          test "$(git -C "$RUNNER_TEMP/genmc-src" rev-parse HEAD)" = "$GENMC_REV"
+          cmake -S "$RUNNER_TEMP/genmc-src" -B "$RUNNER_TEMP/genmc-build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=gcc-14 -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_PREFIX_PATH=/usr/lib/llvm-19 -DBUILD_TESTS=OFF
+          cmake --build "$RUNNER_TEMP/genmc-build" --parallel 2
+      - name: Verify automatic batches and shutdown
+        run: GENMC="$RUNNER_TEMP/genmc-build/bin/genmc" bash formal/genmc/check_auto_batch.sh

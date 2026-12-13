@@ -9,16 +9,24 @@ permissions:
 
 jobs:
   linux:
-    name: Linux / ${{ matrix.cxx }}
-    runs-on: ubuntu-latest
+    name: Linux / ${{ matrix.arch }} / ${{ matrix.cxx }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - cxx: g++
             toolchain: gcc
+            arch: x64
+            runner: ubuntu-latest
           - cxx: clang++
             toolchain: clang
+            arch: x64
+            runner: ubuntu-latest
+          - cxx: g++
+            toolchain: gcc
+            arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
       - uses: xmake-io/github-action-setup-xmake@v1
@@ -29,25 +37,33 @@ jobs:
       - name: Configure
         run: xmake f -c -y -m release --toolchain=${{ matrix.toolchain }}
       - name: Build (library, tests, examples)
-        run: xmake build -y spate_gtest spate_quickstart spate_patterns
+        run: xmake build -y spate_gtest spate_quickstart spate_patterns spate_early_stop
       - name: Unit tests
         run: xmake run spate_gtest
+      - name: Build throughput probes
+        run: xmake build -y spate_paths spate_hotpaths
+      - name: Probe smoke
+        run: |
+          xmake run spate_paths
+          xmake run spate_hotpaths 8 1
       - name: Examples
         run: |
           xmake run spate_quickstart
           xmake run spate_patterns
+          xmake run spate_early_stop
       - name: Header-only use (no build system)
         run: |
-          ${{ matrix.cxx }} -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/quickstart.cpp -o /tmp/quickstart -lstdc++exp
+          ${{ matrix.cxx }} -std=c++23 -O2 -pthread -Wall -Wextra -Werror -Iinclude examples/quickstart.cpp -o /tmp/quickstart
           /tmp/quickstart
-          ${{ matrix.cxx }} -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/patterns.cpp -o /tmp/patterns -lstdc++exp
+          ${{ matrix.cxx }} -std=c++23 -O2 -pthread -Wall -Wextra -Werror -Iinclude examples/patterns.cpp -o /tmp/patterns
           /tmp/patterns
       - name: CMake package
         run: |
-          cmake -S . -B cmake-build -DCMAKE_INSTALL_PREFIX="$PWD/cmake-install"
-          cmake --install cmake-build
-          test -f cmake-install/include/spsc/spate.hpp
-          test -f cmake-install/lib/cmake/spate/spateConfig.cmake
+          cmake -S . -B cmake-build -DCMAKE_INSTALL_INCLUDEDIR=headers/spate-custom -DCMAKE_INSTALL_LIBDIR=lib-custom
+          cmake --install cmake-build --prefix "$PWD/cmake-install"
+          cmake -S test/cmake -B cmake-consumer -Dspate_DIR="$PWD/cmake-install/lib-custom/cmake/spate"
+          cmake --build cmake-consumer
+          ctest --test-dir cmake-consumer --output-on-failure
 
   macos:
     name: macOS / clang++
@@ -60,13 +76,14 @@ jobs:
       - name: Configure
         run: xmake f -c -y -m release --toolchain=clang
       - name: Build (library, tests, examples)
-        run: xmake build -y spate_gtest spate_quickstart spate_patterns
+        run: xmake build -y spate_gtest spate_quickstart spate_patterns spate_early_stop
       - name: Unit tests
         run: xmake run spate_gtest
       - name: Examples
         run: |
           xmake run spate_quickstart
           xmake run spate_patterns
+          xmake run spate_early_stop
 
   sanitizers:
     name: Linux / ${{ matrix.sanitizer }}
@@ -90,28 +107,24 @@ jobs:
       - name: Build tests (ASan/UBSan)
         if: matrix.sanitizer != 'thread'
         run: xmake build -y spate_gtest
-      - name: Build examples (TSan)
+      - name: Build tests and examples (TSan)
         if: matrix.sanitizer == 'thread'
-        run: xmake build -y spate_quickstart spate_patterns
+        run: xmake build -y spate_gtest spate_quickstart spate_patterns spate_early_stop
       - name: Unit tests (ASan/UBSan)
         if: matrix.sanitizer != 'thread'
         env:
           ASAN_OPTIONS: detect_leaks=1
           UBSAN_OPTIONS: print_stacktrace=1
-        run: xmake run spate_gtest --gtest_filter=-ZeroCopy.CommitBeyondReservedAborts:ZeroCopy.AdvanceBeyondPeekedAborts
-      - name: Examples (TSan)
+        run: xmake run spate_gtest
+      - name: Unit tests and examples (TSan)
         if: matrix.sanitizer == 'thread'
         env:
           TSAN_OPTIONS: halt_on_error=1
         run: |
+          xmake run spate_gtest
           xmake run spate_quickstart
           xmake run spate_patterns
-      - name: Header-only use (no build system)
-        run: |
-          clang++ -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/quickstart.cpp -o /tmp/quickstart
-          /tmp/quickstart
-          clang++ -std=c++23 -O2 -Wall -Wextra -Werror -Iinclude examples/patterns.cpp -o /tmp/patterns
-          /tmp/patterns
+          xmake run spate_early_stop
 
   windows:
     name: Windows / MSVC
@@ -129,7 +142,7 @@ jobs:
       - name: Build examples
         shell: pwsh
         run: |
-          xmake build -y spate_quickstart spate_patterns *> build-examples.log
+          xmake build -y spate_quickstart spate_patterns spate_early_stop *> build-examples.log
           if ($LASTEXITCODE -ne 0) {
             $hits = Select-String -Path build-examples.log -Pattern 'error|fatal C|not found' | Select-Object -First 20
             if ($hits) { $hits | ForEach-Object { Write-Host "::error::$($_.Line)" } }
@@ -146,9 +159,13 @@ jobs:
             else { Get-Content build-gtest.log -Tail 40 | ForEach-Object { Write-Host "::error::$_" } }
             exit 1
           }
+      - name: Build throughput probes
+        shell: pwsh
+        run: xmake build -y spate_paths spate_hotpaths
       - name: Unit tests
         run: xmake run spate_gtest
       - name: Examples
         run: |
           xmake run spate_quickstart
           xmake run spate_patterns
+          xmake run spate_early_stop

@@ -1,52 +1,46 @@
-﻿// examples/quickstart.cpp — 最小可运行示例：生产 100 万个 u64，消费者只统计数量。
-//
-// 编译运行：
-//   xmake run spate_quickstart
-// 或不用构建系统：
-//   g++ -std=c++23 -O2 -Iinclude examples/quickstart.cpp -o quickstart -lstdc++exp && ./quickstart
+// 阻塞式批量拷贝：满环时等待消费者腾出空间，读空时等待新数据。
+// xmake run spate_quickstart
+// g++ -std=c++23 -O2 -pthread -Iinclude examples/quickstart.cpp -o quickstart
 #include <spsc/spate.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <print>
+#include <iostream>
 #include <thread>
-#include <vector>
 
 int main() {
-    constexpr std::size_t kCap = 4096;   // 自动规整到 2 的幂；建议 >= 4 * batch
-    constexpr std::size_t kBatch = 256;
-    constexpr std::uint64_t kTotal = 1'000'000;
-
-    spsc::spate<std::uint64_t, kCap> q;
+    constexpr std::size_t batch_size = 256;
+    constexpr std::uint64_t total = 1'000'003;
+    spsc::spate<std::uint64_t, 4096> queue;
     std::uint64_t received = 0;
+    bool ordered = true;
 
     std::thread consumer([&] {
-        std::vector<std::uint64_t> buf(kBatch);
+        std::array<std::uint64_t, batch_size> batch;
         for (;;) {
-            if (q.prefetch() == 0) {              // 一次 acquire load 打开窗口
-                if (q.producer_closed()) break;   // close() 内含 flush，此时数据必已可见
-                std::this_thread::yield();
-                continue;
+            // 阻塞到有数据；生产者关闭且已读空时返回 0。
+            const auto n = queue.wait_read(batch.data(), batch.size());
+            if (n == 0) break;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (batch[i] != received) ordered = false;
+                ++received;
             }
-            const std::size_t k = q.read(buf.data(), kBatch);
-            received += k;
-            q.release();                          // 归还 k 个槽位
         }
     });
 
-    std::vector<std::uint64_t> buf(kBatch);
-    std::uint64_t next = 0;
-    while (next < kTotal) {
-        const std::size_t n = std::min(kBatch, static_cast<std::size_t>(kTotal - next));
-        for (std::size_t i = 0; i < n; ++i) buf[i] = next + i;
-        const std::size_t k = q.fill(buf.data(), n);   // write + flush：每批一次发布
-        next += k;
-        if (k == 0) std::this_thread::yield();         // 环满：让消费者跑，不要重复 flush
+    // 主线程是唯一生产者。wait_write 在满环时等待，返回实际写入数。
+    std::array<std::uint64_t, batch_size> batch;
+    for (std::uint64_t next = 0; next < total;) {
+        const auto n = static_cast<std::size_t>(
+            std::min<std::uint64_t>(batch.size(), total - next));
+        for (std::size_t i = 0; i < n; ++i) batch[i] = next + i;
+        next += queue.wait_write(batch.data(), n);
     }
-    q.close();                                         // 必须在生产者线程调用
+    queue.close();
     consumer.join();
 
-    std::println("received = {}", received);
-    return received == kTotal ? 0 : 1;
+    std::cout << "received = " << received << ", ordered = " << std::boolalpha << ordered << '\n';
+    return ordered && received == total ? 0 : 1;
 }

@@ -1,0 +1,26 @@
+# Changelog
+
+## 0.7.0
+
+首个稳定接口：ypipe 式显式批量边界。
+
+### 接口
+
+- 生产者：`write(const T* src, n)` 复制、`write(factory, n)` 原位构造，均只写本地；`flush()` 一次发布；`close()` = flush + 关闭。
+- 消费者：`prefetch()` 开窗并返回可读数；`read(T* dst, n)` 复制、`read(visitor, n)` 原位访问，均不归还；`release()` 一次归还；`finished()` 判断关闭且读完。
+- 阻塞档：`wait_write` / `wait_read` 完成一次完整交接（内部 flush / release），`wait_*_time` 接受超时。
+- 协作停止：`request_stop()`（消费者）/ `stop_requested()`（生产者）。
+- 观察：`size()` 近似长度、`write_available()` 本地可写、静态 `capacity()`。
+
+### 设计要点
+
+- 写入与发布、消费与归还分离，批量粒度由调用方决定，一批只付一次跨核同步。
+- `write` / `read` 按参数类型重载：指针走拷贝，可调用对象走原位，编译期分派不会歧义。
+- 工厂与访问器支持不可复制、不可移动的类型。
+- 缓冲区内联，按 `max(alignof(T), 64)` 对齐；两端游标各自缓存，按批推进。
+
+### 已知边界
+
+- 只支持单生产者单消费者；不提供阻塞等待之外的调度策略。
+- 单元素高频场景每次 `prefetch()` 都会 acquire，应改用 `wait_*` 或自行攒批。
+- GenMC 模型检查简化的同步抽象，不覆盖对象生命周期与关闭协议。

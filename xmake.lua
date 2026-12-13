@@ -2,7 +2,7 @@
 --
 -- target 一览：
 --   spate             头文件库本体（唯一需要安装/发布的 target）
---   spate_gtest       API 正确性用例（85 个）        —— 可选依赖 gtest
+--   spate_gtest       API 正确性测试                 —— 可选依赖 gtest
 --   spate_gbench      Google Benchmark 对比基准      —— 可选依赖 benchmark
 --   spate_dimensions  手动多维度跨库基准（输出 CSV）  —— 无第三方依赖
 --
@@ -14,7 +14,7 @@
 --   xmake install -o dist         # 只安装头文件到 dist/include
 
 set_project("spate")
-set_version("0.1.0")
+set_version("0.7.0")
 set_xmakever("2.8.0")
 set_description("Throughput-first bounded SPSC ring queue: one object, one header")
 
@@ -49,10 +49,6 @@ local function setup_aux_target(name, file)
         set_default(false)
         if is_plat("linux") then
             add_syslinks("pthread")
-        end
-        
-        if is_plat("linux") or (is_plat("windows") and is_config("toolchain", "mingw")) then
-            add_ldflags("-lstdc++exp")
         end
         -- MSVC 会对 alignas 成员的填充报 C4324（这正是我们想要的布局），降到噪声以下。
         if is_config("toolchain", "msvc") then
@@ -89,10 +85,11 @@ if is_plat("windows") then
     add_third_party_includes()
 end
 
--- 补充对照：批量 vs 逐元素、release vs release_lazy（spate_gbench 未覆盖）。
+-- 无第三方依赖的批量及热路径探针。
 setup_aux_target("spate_paths", "bench/compare_paths.cpp")
+setup_aux_target("spate_hotpaths", "bench/compare_hotpaths.cpp")
 
 -- 可运行示例：examples/ 下的每个 .cpp 都自带 main，`xmake run spate_<name>` 即可。
-for _, name in ipairs({"quickstart", "patterns"}) do
+for _, name in ipairs({"quickstart", "patterns", "early_stop"}) do
     setup_aux_target("spate_" .. name, "examples/" .. name .. ".cpp")
 end

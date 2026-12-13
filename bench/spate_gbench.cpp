@@ -10,7 +10,7 @@
 //   Bulk/       批量大小扫描 batch in {1..512}，cap=4096，u64
 //   Elems/      元素大小 u8/u64/32B/64B/128B，batch in {64,256}
 //   Cap/        容量扫描 16..16384，batch=64，u64
-//   ZC/         零拷贝 reserve/commit/peek/advance vs write/read（T=u64/B64/B128）
+//   ZC/         原位 produce/consume vs write/read（T=u64/B64/B128）
 //   Rtt/        单元素 ping-pong 往返延迟（ns/RTT）
 //   Mismatch/   生产快消费慢（消费端插入可控忙等周期），看背压与吞吐塌陷
 //   Stability/  同一配置重复多轮，看窗口间与运行间的方差
@@ -24,24 +24,16 @@
 // * rigtorp / moodycamel / LFQueue(SPSCQueue) 没有 bulk API：push_bulk/pop_bulk 用
 //   逐元素循环**模拟**批量（名称后缀 -emu 标注）。LFQueue 的 SPSCQueueBatch 用它的
 //   真批量接口，publish_batch 取 min(batch, capacity)，即「每个批量发布一次」，与
-//   spate 的「每批 flush 一次」同频，避免把发布策略差异误读成批量能力差异。
-// * spate 适配层严格走 flush/prefetch/release：
-//       push_bulk -> write + flush         pop_bulk -> prefetch + read + release
-//   单元素 push1 -> push + flush           pop1 -> prefetch + pop + release
-//   零拷贝    -> reserve/commit/flush      peek/advance/release
-//   不做「自适应攒批」，因为那会把库内部的额外策略当成基线（见报告里的说明）。
+//   spate 的每次成功写入发布一次的口径接近；遇到部分写入时，两库边界仍可能不同。
+// * spate 拷贝路径使用 write/read，单元素路径传长度 1；原位路径使用 produce/consume。
 // * 生产端每批都重新填充 staging 缓冲区（src[i] = make_value(sent+i)），零拷贝路径
 //   则原地填充环形缓冲区：两条路径都付一次「产生 batch 个元素」的写成本，零拷贝
 //   省掉的只是那次 memcpy，比较的是纯拷贝开销。
-// * 消费端在两条路径上做的「消费工作量」是对称的：每成功取到一批，只读该批的首尾
-//   两个元素累加（防止整段搬运被优化掉）。这样拷贝路径与零拷贝路径的差额只剩
-//   memcpy 本身，正是要测的量；如果让消费端读遍每个元素，两条路径都要加同样的
-//   循环，净差额不变但绝对值都会被抬高。
-// * spate 在 batch=1 时是「逐元素发布」（每次 push 都要一次 release store，每次
-//   pop 都要一次 acquire load），这是它设计上明确不推荐的用法；本套件如实呈现，
-//   因为这是「批量收益」这条曲线的左端点。
+// * 两条路径的消费端逐项累加相同的载荷字段，避免编译器删掉搬运或原位访问。
+//   结果包含生成、读取字段及同步开销，不等于单独测量 memcpy。
+// * batch=1 每个元素发布和归还一次；它表示吞吐曲线左端，不是建议配置。
 // * 亲和性：主线程、生产线程、消费线程绑到三个不同物理核（超线程对只取一个逻辑 CPU）。
-// * 正确性：每个 BENCHMARK 先跑一次 4096 元素的校验窗口（逐批校验首元素），
+// * 正确性：每个 BENCHMARK 先跑一次 4096 元素的校验窗口（逐项校验序号），
 //   结果放进 verify_errors 计数器；校验逻辑在热路径上只是一个可预测的分支。
 
 #include <spsc/spate.hpp>
@@ -223,7 +215,7 @@ using B64 = payload<64>;
 using B128 = payload<128>;
 
 template <class T>
-T make_value(u64 i) {
+T make_value(u64 i) noexcept {
     if constexpr (std::is_same_v<T, std::uint8_t>) {
         return static_cast<std::uint8_t>((i * 131u) & 0xFFu);
     } else if constexpr (std::is_integral_v<T>) {
@@ -236,7 +228,7 @@ T make_value(u64 i) {
 }
 
 template <class T>
-bool check_value(const T& v, u64 i) {
+bool check_value(const T& v, u64 i) noexcept {
     if constexpr (std::is_same_v<T, std::uint8_t>) {
         return v == static_cast<std::uint8_t>((i * 131u) & 0xFFu);
     } else if constexpr (std::is_integral_v<T>) {
@@ -261,7 +253,7 @@ u64 field0(const T& v) noexcept {
 // push1/pop1 是单元素版本（延迟维度用）。
 // native_bulk = false 表示该库没有批量 API，bulk 是逐元素循环模拟出来的。
 
-// spate：每批一次 flush（发布）/ 一次 prefetch+release（归还）。
+// spate：每次成功的批量调用由库发布或归还一次。
 template <class T>
 struct ad_spate {
     static constexpr bool native_bulk = true;
@@ -270,32 +262,18 @@ struct ad_spate {
 
     ad_spate(std::size_t /*cap*/, std::size_t /*batch*/) : q{} {}
 
-    bool push1(const T& v) {
-        // 单元素往返必须立即发布，否则对端永远看不到；失败时不要发空 flush——
-        // 那是一次多余的 release store，会把消费者正在轮询的 tail_ 行拽走
-        // （其他库的 try_push 失败路径都只做一次 load，这里必须对齐）。
-        if (!q.push(v)) return false;
-        q.flush();
-        return true;
-    }
-    bool pop1(T& v) {
-        if (q.prefetch() == 0) return false;
-        if (!q.pop(v)) return false;
-        q.release();
-        return true;
-    }
-    // 每批：write + flush（一次 release store）。元素全被拒时不再补一次空 flush。
+    bool push1(const T& v) { return push_bulk(&v, 1) != 0; }
+    bool pop1(T& v) { return pop_bulk(&v, 1) != 0; }
     std::size_t push_bulk(const T* src, std::size_t n) {
-        const std::size_t got = q.write(src, n);
-        if (got != 0) q.flush();
-        return got;
+    const auto k = q.write(src, n);
+    q.flush();
+    return k;
     }
-    // 每批：prefetch（一次 acquire load）+ read + release（一次 release store）。
     std::size_t pop_bulk(T* dst, std::size_t n) {
-        q.prefetch();
-        const std::size_t got = q.read(dst, n);
-        if (got != 0) q.release();
-        return got;
+    q.prefetch();
+    const auto k = q.read(dst, n);
+    q.release();
+    return k;
     }
     void finish() {}
 };
@@ -373,7 +351,7 @@ struct ad_lfqueue {
 };
 
 // LFQueue 的真批量队列。publish_batch 取 min(batch, cap)：
-//  * 取 batch  -> 每个批量发布一次，与 spate 的每批 flush 同频（公平对照）；
+//  * 取 batch 作为发布阈值，与 spate 的批量请求使用同一个规模；
 //  * 必须 <= cap，否则生产者攒不满发布阈值，消费者永远看不到数据（死锁）。
 template <class T>
 struct ad_lfqueue_batch {
@@ -528,9 +506,11 @@ struct ThroughputCons {
                     ++fails;   // 空转：环空
                     cpu_pause();
                 } else {
-                    if (w.verify && !check_value<T>(dst[off], u64(recv + off))) bad = 1;
-                    // 让编译期无法把这次读抹掉：每批两次读，成本可忽略。
-                    sink += field0(dst[off]) + field0(dst[off + got - 1]);
+                    for (std::size_t i = 0; i < got; ++i) {
+                        const auto& item = dst[off + i];
+                        if (w.verify && !check_value<T>(item, u64(recv + off + i))) bad = 1;
+                        sink += field0(item);
+                    }
                     off += got;
                 }
             }
@@ -540,7 +520,7 @@ struct ThroughputCons {
     }
 };
 
-// spate 零拷贝生产端：reserve / 原地填充 / commit / flush。
+// spate 原位生产：按序号直接在环内构造。
 template <class T>
 struct ZcProd {
     spsc::spate<T, kBulkCap>& q;
@@ -552,22 +532,21 @@ struct ZcProd {
         std::size_t sent = 0;
         while (sent < w.n) {
             const std::size_t want = std::min(w.batch, w.n - sent);
-            std::size_t got = 0;
-            T* p = q.reserve(want, got);
+    const std::size_t got = q.write([sent](std::size_t i) noexcept {
+                return make_value<T>(u64(sent + i));
+            }, want);
+            q.flush();
             if (got == 0) {
                 ++fails;
                 cpu_pause();
                 continue;
             }
-            for (std::size_t i = 0; i < got; ++i) p[i] = make_value<T>(u64(sent + i));
-            q.commit(got);
-            q.flush();
             sent += got;
         }
     }
 };
 
-// spate 零拷贝消费端：peek / 原地消费 / advance / release。
+// spate 原位消费：无 staging 缓冲区，读同样的载荷字段。
 template <class T>
 struct ZcCons {
     spsc::spate<T, kBulkCap>& q;
@@ -580,19 +559,19 @@ struct ZcCons {
     void run(const Win& w) {
         std::size_t recv = 0;
         while (recv < w.n) {
-            std::size_t got = 0;
-            const T* p = q.peek(got);
+            const std::size_t want = std::min(w.batch, w.n - recv);
+    q.prefetch();
+    const std::size_t got = q.read([&](const T& item) noexcept {
+                if (w.verify && !check_value<T>(item, u64(recv))) bad = 1;
+                sink += field0(item);
+                ++recv;
+            }, want);
+            q.release();
             if (got == 0) {
                 ++fails;
                 cpu_pause();
                 continue;
             }
-            if (got > w.batch) got = w.batch;   // 与拷贝路径的批量口径一致
-            if (w.verify && !check_value<T>(p[0], u64(recv))) bad = 1;
-            sink += field0(p[0]) + field0(p[got - 1]);
-            q.advance(got);
-            q.release();
-            recv += got;
         }
     }
 };
@@ -704,7 +683,7 @@ static void bm_bulk(benchmark::State& st) {
                                                                      nullptr);
 }
 
-// 4a) 零拷贝（spate 独有的 reserve/commit/peek/advance 路径）
+// 4a) 原位生成和消费（spate 的 produce/consume 路径）
 template <class T>
 static void bm_zc_spate(benchmark::State& st) {
     init_env_once();

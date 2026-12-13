@@ -441,17 +441,6 @@ bool check_value(const T& v, u64 i) {
 // 每个适配器提供 push / pop / push_bulk / pop_bulk，语义相同。
 // native_bulk 为 false 时 push_bulk 用逐元素循环模拟（与既有 bench 一致）。
 
-// spsc::spate 的批次大小：生产者把写入先攒进自己的私有窗口，攒够
-// kAdaptiveBatch 个才做一次 release store 让消费者看见；消费者同样攒够（或把
-// 本次窗口读空）才做一次 release，把消费位置还给生产者。一次发布/归还要跨核搬
-// 一整条缓存行，成本固定；逐元素发布等于把这笔固定成本按元素支付，spate 的零原子
-// 写路径就白做了。
-//
-// 取 64：容量 1024 时 64 个元素约占 1/16 环深，既能把发布成本摊销到每元素零点几
-// ns，又不会因为批次过大把可用深度吃光、拉高流水线气泡。取 8/16 时跨核发布开销
-// 仍占可观比例；取 512 时消费者要等很久才能攒满一批，端到端延迟和启动爬坡变差。
-constexpr std::size_t kAdaptiveBatch = 64;
-
 // spate 的容量是编译期模板参数；本套件统一用 1024。
 constexpr std::size_t kCap = 1024;
 
@@ -459,72 +448,26 @@ template <class T>
 struct lib_spsc {
     static constexpr bool native_bulk = true;
     spsc::spate<T, kCap> q;
-    std::size_t pending_ = 0;     // 已写入但还没 flush 的元素数
-    std::size_t unreleased_ = 0;  // 已消费但还没 release 的元素数
 
     explicit lib_spsc(std::size_t /*cap*/) : q{} {}
 
-    bool push(const T& v) {
-        if (!q.push(v)) {
-            q.flush();              // 私有窗口写满：先发布，让消费者腾空间
-            pending_ = 0;
-            return false;
-        }
-        if (++pending_ >= kAdaptiveBatch) {
-            q.flush();              // 批次攒满，一次 release store 结算
-            pending_ = 0;
-        } else if (pending_ == 1 && q.size_approx() == 0) {
-            // 消费者已把已发布的数据取光，正在等下一批：立即发布，避免
-            // 「一次只有一个元素在飞」的往返场景两端互相等死。
-            q.flush();
-            pending_ = 0;
-        }
-        return true;
-    }
-
-    bool pop(T& v) {
-        if (!q.pop(v)) {
-            if (unreleased_ != 0) {
-                q.release();        // 先把消费进度还给生产者
-                unreleased_ = 0;
-            }
-            if (q.prefetch() == 0) {
-                return false;
-            }
-            if (!q.pop(v)) {
-                return false;
-            }
-        }
-        if (++unreleased_ >= kAdaptiveBatch || q.empty()) {
-            q.release();            // 攒够一批，或本次窗口已读到底：交还位置
-            unreleased_ = 0;
-        }
-        return true;
-    }
+    bool push(const T& v) { return push_bulk(&v, 1) != 0; }
+    bool pop(T& v) { return pop_bulk(&v, 1) != 0; }
 
     std::size_t push_bulk(const T* src, std::size_t n) {
-        const std::size_t got = q.write(src, n);
-        q.flush();
-        pending_ = 0;
-        return got;
+    const auto k = q.write(src, n);
+    q.flush();
+    return k;
     }
 
     std::size_t pop_bulk(T* dst, std::size_t n) {
-        if (unreleased_ != 0) {
-            q.release();
-            unreleased_ = 0;
-        }
-        q.prefetch();               // 只扩大可读窗口，不推进消费位置
-        const std::size_t got = q.read(dst, n);
-        q.release();
-        return got;
+    q.prefetch();
+    const auto k = q.read(dst, n);
+    q.release();
+    return k;
     }
 
-    // 生产者收尾：发布最后一批不足 kAdaptiveBatch 的写入（其他库为空操作）。
-    void finish() noexcept {
-        q.flush();
-        pending_ = 0;
-    }
+    void finish() noexcept {}       // 写入调用已发布，测量窗口之间可复用队列。
 };
 
 template <class T>
