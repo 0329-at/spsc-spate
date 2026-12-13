@@ -141,3 +141,15 @@ xmake run spate_paths          # 拷贝 vs 原位对比
 ## 验证
 
 正确性覆盖批量传输、对象生命周期、显式边界、关闭时序和并发；另有 [GenMC 有界模型](formal/genmc/README.md) 检查同步抽象，以及一个用自定义安装目录消费 `find_package` 的冒烟工程。
+
+### 平台与编译器
+
+| 平台 | 状态 |
+| --- | --- |
+| Windows / MinGW GCC 16.2 | 开发与性能数据的来源，本地实测 |
+| Linux x64 / GCC、Clang | CI 覆盖 |
+| Linux ARM64 / GCC | CI 覆盖 |
+| macOS / Clang | CI 覆盖 |
+| Windows / MSVC | CI 覆盖 |
+
+库要求 C++23。更低的编译器版本未经验证，请以上面的矩阵为准。

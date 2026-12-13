@@ -1,4 +1,5 @@
-﻿// 不变量 3：生产者不能覆盖消费者尚未 release 的槽位。
+// SPDX-License-Identifier: MIT
+// 不变量 3：生产者不能覆盖消费者尚未 release 的槽位。
 //
 // 顺序化三阶段以精确建立「消费者已 pop 但未 release」的状态：
 //   阶段 1：生产者写满 cap 个并 flush

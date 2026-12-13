@@ -1,4 +1,5 @@
-﻿// sp_bulk_driver.cpp -- 批量 + 零拷贝路径的参数化驱动
+// SPDX-License-Identifier: MIT
+// sp_bulk_driver.cpp -- 批量 + 零拷贝路径的参数化驱动
 //
 // 生产者交替使用：write+flush / fill / reserve+commit+flush
 // 消费者交替使用：prefetch+read+release / drain / peek+advance+release

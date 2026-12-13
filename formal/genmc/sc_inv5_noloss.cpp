@@ -1,4 +1,5 @@
-﻿// 不变量 5：已 flush 的数据，消费者最终一定能 prefetch 到（无丢失）。
+// SPDX-License-Identifier: MIT
+// 不变量 5：已 flush 的数据，消费者最终一定能 prefetch 到（无丢失）。
 //
 // 顺序化 write+flush 然后立即 prefetch：每批 flush 之后，累计可见元素数
 // 必须精确等于累计 flush 的元素数。任何丢失都会让 prefetch 返回值偏小。

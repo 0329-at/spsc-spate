@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // 原位传递：构造、处理和析构都直接在环内执行，元素不必可移动。
 // xmake run spate_patterns
 #include <spsc/spate.hpp>

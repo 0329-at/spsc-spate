@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // 阻塞式批量拷贝：满环时等待消费者腾出空间，读空时等待新数据。
 // xmake run spate_quickstart
 // g++ -std=c++23 -O2 -pthread -Iinclude examples/quickstart.cpp -o quickstart

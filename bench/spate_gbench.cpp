@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // bench/spate_gbench.cpp
 //
 // spsc::spate 的多角度 Google Benchmark 交叉对比。对手：

@@ -1,4 +1,5 @@
-﻿// 不变量 6：无数据竞争，且 head_/tail_ 的 release/acquire 配对正确。
+// SPDX-License-Identifier: MIT
+// 不变量 6：无数据竞争，且 head_/tail_ 的 release/acquire 配对正确。
 //
 // 并发跑正常协议；GenMC 在 RC11 下自动检测数据竞争（默认开启，
 // 可用 --disable-race-detection 关闭）。本用例要求输出中既不出现

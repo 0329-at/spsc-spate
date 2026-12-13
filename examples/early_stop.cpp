@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // 提前停止：消费者处理到业务上限后发信号，不排空队列。
 // g++ -std=c++23 -O2 -pthread -Iinclude examples/early_stop.cpp -o early_stop
 #include <spsc/spate.hpp>

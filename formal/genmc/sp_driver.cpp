@@ -1,4 +1,5 @@
-﻿// sp_driver.cpp -- 三游标批量协议的主参数化驱动（有界、非自旋）
+// SPDX-License-Identifier: MIT
+// sp_driver.cpp -- 三游标批量协议的主参数化驱动（有界、非自旋）
 //
 // 生产者：ROUNDS 轮，每轮 push BATCH 个再 flush；桥满则停。
 // 消费者：ROUNDS 轮，每轮 prefetch + 读尽本次窗口 + release。

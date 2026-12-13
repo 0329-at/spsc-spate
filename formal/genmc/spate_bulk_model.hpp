@@ -1,4 +1,5 @@
-﻿// spate_bulk_model.hpp -- spsc::spate 的「批量 + 零拷贝」路径模型
+// SPDX-License-Identifier: MIT
+// spate_bulk_model.hpp -- spsc::spate 的「批量 + 零拷贝」路径模型
 //
 // 补上 spate_model.hpp 未覆盖的部分：
 //   write()/read()/drain()、reserve()/commit()、peek()/advance()、fill()

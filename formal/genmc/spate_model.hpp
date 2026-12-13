@@ -1,4 +1,5 @@
-﻿// spate_model.hpp -- 从 include/spsc/spate.hpp 手工提取的「三游标批量协议」模型
+// SPDX-License-Identifier: MIT
+// spate_model.hpp -- 从 include/spsc/spate.hpp 手工提取的「三游标批量协议」模型
 //
 // 忠实复刻 spate.hpp 的游标与内存序（不含 flags_/close/构造析构细节，
 // 那些与本任务要验证的 6 条不变量无关）：

@@ -14,8 +14,6 @@
 --   xmake install -o dist         # 只安装头文件到 dist/include
 
 set_project("spate")
-set_version("0.7.0")
-set_xmakever("2.8.0")
 set_description("Throughput-first bounded SPSC ring queue: one object, one header")
 
 add_rules("mode.debug", "mode.release")

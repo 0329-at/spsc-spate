@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // 单线程与双线程 SPSC 吞吐基准，无第三方依赖。
 //   g++ -std=c++23 -O3 -DNDEBUG -pthread -Iinclude bench/compare_hotpaths.cpp -o hotpaths
 //   hotpaths [tiles_per_sample] [samples] [--threaded | --threaded-hot]

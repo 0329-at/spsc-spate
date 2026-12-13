@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // 双线程对照：相同批量和载荷，比较 write/read 拷贝与 produce/consume 原位访问。
 // xmake run spate_paths；输出 ns/元素和每秒处理量。
 #include <spsc/spate.hpp>

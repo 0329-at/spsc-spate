@@ -141,3 +141,15 @@ The library has no third-party dependencies. See the [API reference](docs/api.md
 ## Verification
 
 Correctness covers bulk transfer, object lifetime, explicit boundaries, shutdown ordering, and concurrency. A bounded [GenMC model](formal/genmc/README.md) checks the synchronization abstraction, and a smoke project consumes the installed package through `find_package`.
+
+### Platforms and compilers
+
+| Platform | Status |
+| --- | --- |
+| Windows / MinGW GCC 16.2 | Development environment and source of the performance data |
+| Linux x64 / GCC, Clang | Covered by CI |
+| Linux ARM64 / GCC | Covered by CI |
+| macOS / Clang | Covered by CI |
+| Windows / MSVC | Covered by CI |
+
+C++23 is required. Older compiler versions are untested; treat the matrix above as the supported set.

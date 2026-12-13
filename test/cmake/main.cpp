@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 #include <spsc/spate.hpp>
 
 #include <array>

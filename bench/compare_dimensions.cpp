@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // bench/compare_dimensions.cpp
 // 额外维度的 SPSC 交叉对比基准（与 bench/spate_gbench.cpp 互补）。
 //

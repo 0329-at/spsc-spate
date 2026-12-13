@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // 对 ypipe 式显式批量边界（write/flush、prefetch/read/release）的有界 RC11 模型。
 // 不包含生产头文件；只模拟同步协议。
 #include <atomic>

@@ -1,7 +1,9 @@
+// SPDX-License-Identifier: MIT
 #pragma once
 
 #include <atomic>
 #include <bit>
+#include <cassert>
 #include <chrono>
 #include <concepts>
 #include <cstddef>
@@ -101,6 +103,7 @@ public:
     // 仅生产者：写入本地前缀，不发布；需自行 flush。count 为 0 时不访问 source。
     [[nodiscard]] size_type write(const T* source, size_type count) noexcept
         requires (byte_write || std::is_nothrow_copy_constructible_v<T>) {
+        debug_check_writable();
         const auto cursor = producer_.cursor;
         const auto accepted = writable(count);
         if (accepted == 0) return 0;
@@ -120,6 +123,7 @@ public:
         requires (std::is_nothrow_invocable_v<Factory&, size_type> &&
                   std::is_same_v<std::invoke_result_t<Factory&, size_type>, T>)
     [[nodiscard]] size_type write(Factory&& factory, size_type count) noexcept {
+        debug_check_writable();
         const auto cursor = producer_.cursor;
         const auto accepted = writable(count);
         if (accepted == 0) return 0;
@@ -132,6 +136,7 @@ public:
 
     // 仅生产者：一次 release store 发布此前的全部本地写入。
     void flush() noexcept {
+        debug_check_writable();
         const auto cursor = producer_.cursor;
         if (cursor != published_) [[likely]] {
             published_ = cursor;
@@ -141,6 +146,7 @@ public:
 
     // 仅生产者：最后一批 flush 后调用。
     void close() noexcept {
+        if (closed_.load(std::memory_order_relaxed)) return;   // 幂等：重复调用不再 flush
         flush();
         closed_.store(true, std::memory_order_release);
     }
@@ -169,12 +175,14 @@ public:
     // 仅消费者：acquire 读取发布位置，打开快照窗口；返回窗口内可读数量。
     // 有副作用（刷新窗口），返回值可忽略，因此不加 nodiscard。
     size_type prefetch() noexcept {
+        debug_check_releasable();
         window_ = tail_.load(std::memory_order_acquire);
         return window_ - consumer_.cursor;
     }
 
     // 仅消费者：从当前窗口读取，不归还；需自行 release。
     [[nodiscard]] size_type read(T* target, size_type count) noexcept requires read_enabled {
+        debug_check_releasable();
         const auto cursor = consumer_.cursor;
         const auto accepted = readable(count);
         if (accepted == 0) return 0;
@@ -193,6 +201,7 @@ public:
     template <class Visitor>
         requires std::is_nothrow_invocable_v<Visitor&, T&>
     [[nodiscard]] size_type read(Visitor&& visitor, size_type count) noexcept {
+        debug_check_releasable();
         const auto cursor = consumer_.cursor;
         const auto accepted = readable(count);
         if (accepted == 0) return 0;
@@ -207,11 +216,31 @@ public:
 
     // 仅消费者：一次 release store 归还此前的全部消费。
     void release() noexcept {
+        debug_check_releasable();
         const auto cursor = consumer_.cursor;
         if (cursor != released_) [[likely]] {
             released_ = cursor;
             head_.store(cursor, std::memory_order_release);
         }
+    }
+
+    // debug 构建下的协议自检：release 构建完全移除。
+    void debug_check_writable() const noexcept {
+#ifndef NDEBUG
+        assert(!closed_.load(std::memory_order_relaxed) &&
+               "spate: write/flush after close()");
+        assert(producer_.cursor - producer_.remote <= N &&
+               "spate: producer cursor advanced past its window");
+#endif
+    }
+
+    void debug_check_releasable() const noexcept {
+#ifndef NDEBUG
+        assert(window_ - consumer_.cursor <= N &&
+               "spate: consumer window exceeds capacity");
+        assert(consumer_.cursor - released_ <= N &&
+               "spate: consumer released more than it consumed");
+#endif
     }
 
     // 仅消费者：先观察关闭，再读最终发布位置，避免用旧窗口判断结束。

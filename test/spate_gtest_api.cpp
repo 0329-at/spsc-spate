@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // spsc::spate 0.7.0（ypipe 式显式边界）：本地写入 + flush、prefetch 快照 + read + release、
 // 阻塞等待、生命周期与并发回归。
 #include <gtest/gtest.h>
@@ -946,6 +947,52 @@ TEST(Threaded, FactoryBatchesPreserveOrderAndPayload) {
 }
 TEST(Threaded, CopyWriteAndVisitorReadCanBeMixed) { run_threaded_stream<64, false, true>(17, 21); }
 TEST(Threaded, FactoryWriteAndCopyReadCanBeMixed) { run_threaded_stream<64, true, false>(1, 1); }
+
+// 浸泡：持续批量传输直到消费者用完预算并主动停止，覆盖 stop/close 与批末边界的交错。
+// 在 TSan 下运行能放大罕见交错，因此这里刻意跑满一个固定预算而不是几条消息。
+TEST(Threaded, SoakUntilConsumerStopsThenShutdown) {
+    spsc::spate<std::uint64_t, 1024> q;
+    constexpr std::uint64_t kBudget = 200000;
+    std::atomic<std::uint64_t> consumed{0};
+    std::atomic<bool> bad{false};
+
+    std::thread consumer([&] {
+        std::array<std::uint64_t, 256> batch{};
+        std::uint64_t expect = 0;
+        while (expect < kBudget) {
+            if (q.prefetch() == 0) {
+                if (q.finished()) return;
+                std::this_thread::yield();
+                continue;
+            }
+            const auto want = std::min<std::size_t>(batch.size(), kBudget - expect);
+            const auto n = q.read(batch.data(), want);
+            for (std::size_t i = 0; i < n; ++i) {
+                if (batch[i] != expect + i) bad = true;
+            }
+            expect += n;
+            consumed.store(expect, std::memory_order_relaxed);
+            q.release();
+        }
+        q.request_stop();
+    });
+
+    std::array<std::uint64_t, 256> batch{};
+    std::uint64_t next = 0;
+    while (!q.stop_requested()) {
+        const auto want = std::min<std::size_t>(batch.size(), 1000000 - next);
+        for (std::size_t i = 0; i < want; ++i) batch[i] = next + i;
+        const auto n = q.write(batch.data(), want);
+        if (n != 0) q.flush();
+        next += n;
+        if (n == 0) std::this_thread::yield();
+    }
+    q.close();
+    consumer.join();
+
+    EXPECT_FALSE(bad.load());
+    EXPECT_EQ(consumed.load(), kBudget);
+}
 
 TEST(Threaded, ProducerBatchIsInvisibleUntilFlush) {
     spsc::spate<int, 8> q;

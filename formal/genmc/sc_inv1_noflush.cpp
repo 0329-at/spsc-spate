@@ -1,4 +1,5 @@
-﻿// 不变量 1：生产者写了但没 flush 的数据，消费者绝不能读到。
+// SPDX-License-Identifier: MIT
+// 不变量 1：生产者写了但没 flush 的数据，消费者绝不能读到。
 //
 // 生产者写满 cap 个元素但一次 flush 都不做；消费者反复 prefetch/pop/release。
 // tail_ 从未前进 => 任何 prefetch 窗口都必须是空的。

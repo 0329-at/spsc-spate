@@ -1,4 +1,5 @@
-﻿// 不变量 2：prefetch 打开窗口后，生产者继续 flush 的新数据在本窗口内不可见。
+// SPDX-License-Identifier: MIT
+// 不变量 2：prefetch 打开窗口后，生产者继续 flush 的新数据在本窗口内不可见。
 //
 // 生产者分两批各写 1 个、各自 flush（tail 1 -> 2）。
 // 消费者反复 prefetch + 读尽窗口。pop 内的 `v <= cwindow_` 断言就是判据：
