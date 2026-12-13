@@ -24,9 +24,8 @@ check() {
             return 0
         fi
     else
-        # 只认可目标断言：崩溃、编译失败或其它错误都不算检出。
-        if [[ $rc != 0 ]] &&
-            grep -Eq 'Assertion violation: .*spate_premature_done' <<< "$log"; then
+        # 只认可模型自带的断言：崩溃、编译失败或其它错误都不算检出。
+        if [[ $rc != 0 ]] && grep -Eq 'Assertion violation: .*spate_[a-z_]+' <<< "$log"; then
             return 0
         fi
     fi
@@ -43,8 +42,14 @@ done
 # 边界幂等：重复 flush / release / prefetch 不得改变协议。
 check "repeat-boundaries-cap-2" pass 90 -DCAP=2 -DSPATE_REPEAT_BOUNDARIES
 
+# 多轮复用：消费者 release 后生产者写回同一批槽位，验证不会覆盖未归还的槽。
+check "multi-round-cap-2" pass 150 -DCAP=2 -DPRODUCE_ROUNDS=3
+
 # 更大容量：部分写入更频繁，状态空间也更大，单独给更长的上限。
 check "normal-cap-8" pass 240 -DCAP=8 -DROUNDS=4
 
-# 阴性对照：必须由目标断言报出。
+# 阴性对照一：finished 的两次读取倒序。
 check "broken-done-cap-2" fail 90 -DCAP=2 -DSPATE_BROKEN_DONE_ORDER
+
+# 阴性对照二：release 不真正归还槽位，生产者复用时应被检出。
+check "broken-reclaim-cap-2" fail 150 -DCAP=2 -DPRODUCE_ROUNDS=3 -DSPATE_BROKEN_NO_RECLAIM

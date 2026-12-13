@@ -115,6 +115,8 @@ Single-element throughput through the batch API is about 45 ns/element against r
 
 These numbers describe one machine and one payload; re-measure on your own hardware.
 
+CI runs a `Bulk/spate` versus `Bulk/LFQueue_batch` comparison on Linux x64 / GCC and uploads the Google Benchmark JSON as the `benchmark-data-linux-x64-gcc` artifact. Runner absolute numbers wander; use them for trends and relative shape, not as a release baseline. Re-measure on a fixed topology for numbers you intend to publish.
+
 Three ways to raise throughput:
 
 - **Batch before `flush()`**: each flush is one cross-core release store, so n elements cost 1/n.

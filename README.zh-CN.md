@@ -115,6 +115,8 @@ q.read([](T& v) noexcept { use(v); }, n);          // 以 T& 原位访问
 
 这些数字只描述一台机器上的特定载荷与拓扑，请在目标环境用实际消息重测。
 
+CI 在 Linux x64 / GCC 上会跑一组 `Bulk/spate` 与 `Bulk/LFQueue_batch` 的对比，并把 Google Benchmark 的 JSON 结果作为 `benchmark-data-linux-x64-gcc` artifact 上传。CI runner 的绝对数字波动较大，适合看趋势与相对关系，不适合当作发布基线；发布数据请在固定拓扑的机器上用同一份基准重跑。
+
 提高吞吐的三个办法：
 
 - **攒批再 `flush()`**：每次 `flush()` 是一次跨核 release 写，n 个元素摊成 1/n。

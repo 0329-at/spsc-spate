@@ -44,6 +44,20 @@ jobs:
         run: xmake build -y spate_gbench
       - name: Benchmark smoke
         run: xmake run spate_gbench --benchmark_filter=Bulk/spate/batch:64 --benchmark_min_time=0.01
+      - name: Benchmark data (x64 gcc)
+        if: matrix.cxx == 'g++' && matrix.arch == 'x64'
+        run: |
+          xmake run spate_gbench \
+            --benchmark_filter='Bulk/spate/|Bulk/LFQueue_batch/' \
+            --benchmark_min_time=0.05 \
+            --benchmark_out=bench-linux-x64-gcc.json \
+            --benchmark_out_format=json
+      - uses: actions/upload-artifact@v4
+        if: matrix.cxx == 'g++' && matrix.arch == 'x64'
+        with:
+          name: benchmark-data-linux-x64-gcc
+          path: bench-linux-x64-gcc.json
+          if-no-files-found: error
       - name: Examples
         run: |
           xmake run spate_quickstart

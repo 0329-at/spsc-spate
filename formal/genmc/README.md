@@ -16,6 +16,7 @@
 - 发布前不可见：消费者只能读 `prefetch()` 打开的那个窗口。
 - 归还前不复用：生产者只能使用 `release()` 之后的空间。
 - 消费者读到的每个值都是严格递增的序号，不重不漏。
+- 每个槽位有生命周期（空闲 / 已写入待消费 / 已消费待归还）：写前必须空闲、读前必须已写入、`release` 只归还已消费的槽。覆盖未归还的槽或读取未发布的槽都会立即断言。
 - 任何并发阶段 `finished() == true` 都必须恰好读完最终发布的所有元素（`spate_premature_done`）。
 
 若观察次数先用完，主线程在两端退出后补读，检查没有丢失或重复，且最终两条共享水位一致。
@@ -35,6 +36,10 @@ genmc --v2 -- -std=c++23 -DSPATE_GENMC -DCAP=2 -DSPATE_REPEAT_BOUNDARIES sp_auto
 genmc --v2 -- -std=c++23 -DSPATE_GENMC -DCAP=8 -DROUNDS=4 sp_auto_batch.cpp
 # 阴性对照：把 finished 的两次读取倒序，应触发过早结束断言
 genmc --v2 -- -std=c++23 -DSPATE_GENMC -DCAP=2 -DSPATE_BROKEN_DONE_ORDER sp_auto_batch.cpp
+# 阳性：多轮生产让生产者写回已归还的槽位
+genmc --v2 -- -std=c++23 -DSPATE_GENMC -DCAP=2 -DPRODUCE_ROUNDS=3 sp_auto_batch.cpp
+# 阴性对照：release 不真正归还槽位，复用时应触发覆盖断言
+genmc --v2 -- -std=c++23 -DSPATE_GENMC -DCAP=2 -DPRODUCE_ROUNDS=3 -DSPATE_BROKEN_NO_RECLAIM sp_auto_batch.cpp
 ```
 
 也可不设 `SPATE_GENMC`，用标准 C++23 线程做冒烟检查：

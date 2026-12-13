@@ -20,6 +20,10 @@
 #define ROUNDS 6
 #endif
 
+#ifndef PRODUCE_ROUNDS
+#define PRODUCE_ROUNDS 1
+#endif
+
 namespace {
 using index_type = std::size_t;
 constexpr index_type capacity = CAP;
@@ -45,6 +49,9 @@ std::atomic<bool> closed{false};
 Cursor producer;
 Cursor consumer;
 index_type ring[capacity]{};
+// 每个槽的生命周期：0 空闲、1 已写入待消费、2 已消费待归还。
+// 最强的两个不变量直接落在这上面：不能覆盖未归还的槽，不能读未发布的槽。
+unsigned char slot_owner[capacity]{};
 index_type published = origin;   // 生产者私有：上次发布
 index_type window = origin;      // 消费者私有：prefetch 打开的上界
 index_type released = origin;    // 消费者私有：上次归还
@@ -63,7 +70,10 @@ index_type write(index_type requested) {
     const auto count = minimum(requested, free);
     if (count == 0) return 0;
     for (index_type i = 0; i < count; ++i) {
-        ring[(cursor + i) & (capacity - 1)] = (cursor - origin) + i + 1;
+        const auto idx = (cursor + i) & (capacity - 1);
+        assert(slot_owner[idx] == 0 && "spate_overwrite_unreleased_slot");
+        ring[idx] = (cursor - origin) + i + 1;
+        slot_owner[idx] = 1;
     }
     producer.local = cursor + count;
     return count;
@@ -96,7 +106,10 @@ index_type read(index_type requested) {
     const auto count = minimum(requested, ready);
     if (count == 0) return 0;
     for (index_type i = 0; i < count; ++i) {
-        assert(ring[(cursor + i) & (capacity - 1)] == (cursor - origin) + i + 1);
+        const auto idx = (cursor + i) & (capacity - 1);
+        assert(slot_owner[idx] == 1 && "spate_read_unpublished_slot");
+        assert(ring[idx] == (cursor - origin) + i + 1);
+        slot_owner[idx] = 2;
     }
     consumer.local = cursor + count;
     return count;
@@ -106,6 +119,14 @@ index_type read(index_type requested) {
 void release() {
     const auto cursor = consumer.local;
     if (cursor != released) {
+        assert(cursor - released <= capacity && "spate_release_exceeds_window");
+        for (auto i = released; i != cursor; ++i) {
+            const auto idx = i & (capacity - 1);
+            assert(slot_owner[idx] == 2 && "spate_release_unconsumed_slot");
+#ifndef SPATE_BROKEN_NO_RECLAIM
+            slot_owner[idx] = 0;   // 归还给生产者
+#endif
+        }
         released = cursor;
         head.store(cursor, std::memory_order_release);
     }
@@ -134,6 +155,11 @@ void produce() {
 #endif
     (void)write(1);   // 容量 2，已写满，返回 0
     (void)write(2);
+    // 多轮：消费者 release 之后生产者会复用同一批槽位。
+    for (index_type r = 1; r < PRODUCE_ROUNDS; ++r) {
+        (void)write(2);
+        flush();
+    }
     close();
 }
 
