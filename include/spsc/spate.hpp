@@ -33,6 +33,8 @@ namespace spsc {
 #    endif
 #endif
 inline constexpr std::size_t spate_separation = SPSC_SEPARATION;
+// 两端状态各自 alignas(separation)，间隔至少一个缓存行才不会互相弹缓存。
+static_assert(spate_separation >= 64, "SPSC_SEPARATION must cover at least one cache line");
 
 // 有界 SPSC 环，采用 ypipe 式批量边界：
 //   生产者 write 只写本地，flush 一次发布；
@@ -122,8 +124,7 @@ public:
 
     // 仅生产者：原位构造本地前缀，不发布。工厂为实际接纳的元素返回 T 纯右值。
     template <class Factory>
-        requires (std::is_nothrow_invocable_v<Factory&, size_type> &&
-                  std::is_same_v<std::invoke_result_t<Factory&, size_type>, T>)
+        requires noexcept_factory<Factory>
     [[nodiscard]] size_type write(Factory&& factory, size_type count) noexcept {
         debug_check_writable();
         const auto cursor = producer_.cursor;
@@ -140,8 +141,8 @@ public:
     void flush() noexcept {
         debug_check_writable();
         const auto cursor = producer_.cursor;
-        if (cursor != published_) [[likely]] {
-            published_ = cursor;
+        if (cursor != producer_.published) [[likely]] {
+            producer_.published = cursor;
             tail_.store(cursor, std::memory_order_release);
         }
     }
@@ -189,17 +190,23 @@ public:
     // 仅消费者：acquire 读取发布位置，打开快照窗口；返回窗口内可读数量。
     // 有副作用（刷新窗口），返回值可忽略，因此不加 nodiscard。
     size_type prefetch() noexcept {
-        debug_check_releasable();
-        window_ = tail_.load(std::memory_order_acquire);
-        return window_ - consumer_.cursor;
+
+        #ifndef NDEBUG
+        consumer_.window_open = true;   // 之后才允许 read / discard
+        #endif
+        consumer_.window = tail_.load(std::memory_order_acquire);
+        return consumer_.window - consumer_.cursor;
     }
 
     // 仅消费者：从当前窗口读取，不归还；需自行 release。
     [[nodiscard]] size_type read(T* target, size_type count) noexcept requires read_enabled {
-        debug_check_releasable();
         const auto cursor = consumer_.cursor;
         const auto accepted = readable(count);
         if (accepted == 0) return 0;
+#ifndef NDEBUG
+        assert(consumer_.window_open && "spate: read/discard before prefetch()");
+#endif
+                debug_check_releasable();
         if constexpr (byte_copy) {
             copy_bytes_in(target, cursor, accepted);
         } else {
@@ -213,12 +220,15 @@ public:
 
     // 仅消费者：原位访问当前窗口，不归还。引用只在回调期间有效。
     template <class Visitor>
-        requires std::is_nothrow_invocable_v<Visitor&, T&>
+        requires noexcept_visitor<Visitor>
     [[nodiscard]] size_type read(Visitor&& visitor, size_type count) noexcept {
-        debug_check_releasable();
         const auto cursor = consumer_.cursor;
         const auto accepted = readable(count);
         if (accepted == 0) return 0;
+#ifndef NDEBUG
+        assert(consumer_.window_open && "spate: read/discard before prefetch()");
+#endif
+                debug_check_releasable();
         for (size_type i = 0; i < accepted; ++i) {
             auto* item = live_slot(cursor + i);
             std::invoke(visitor, *item);
@@ -230,10 +240,13 @@ public:
 
     // 仅消费者：跳过并销毁窗口内前 count 个元素，不复制到外部，不归还。
     [[nodiscard]] size_type discard(size_type count) noexcept {
-        debug_check_releasable();
         const auto cursor = consumer_.cursor;
         const auto accepted = readable(count);
         if (accepted == 0) return 0;
+#ifndef NDEBUG
+        assert(consumer_.window_open && "spate: read/discard before prefetch()");
+#endif
+                debug_check_releasable();
         if constexpr (!std::is_trivially_destructible_v<T>) {
             for (size_type i = 0; i < accepted; ++i) {
                 std::destroy_at(live_slot(cursor + i));
@@ -247,8 +260,8 @@ public:
     void release() noexcept {
         debug_check_releasable();
         const auto cursor = consumer_.cursor;
-        if (cursor != released_) [[likely]] {
-            released_ = cursor;
+        if (cursor != consumer_.released) [[likely]] {
+            consumer_.released = cursor;
             head_.store(cursor, std::memory_order_release);
         }
     }
@@ -265,9 +278,9 @@ public:
 
     void debug_check_releasable() const noexcept {
 #ifndef NDEBUG
-        assert(window_ - consumer_.cursor <= N &&
+        assert(consumer_.window - consumer_.cursor <= N &&
                "spate: consumer window exceeds capacity");
-        assert(consumer_.cursor - released_ <= N &&
+        assert(consumer_.cursor - consumer_.released <= N &&
                "spate: consumer released more than it consumed");
 #endif
     }
@@ -386,7 +399,7 @@ private:
     }
 
     [[nodiscard]] size_type readable(size_type requested) noexcept {
-        const auto ready = window_ - consumer_.cursor;
+        const auto ready = consumer_.window - consumer_.cursor;
         return requested < ready ? requested : ready;
     }
 
@@ -429,14 +442,20 @@ private:
         else std::this_thread::sleep_for(std::chrono::microseconds(50));
     }
 
+    // 每个结构独占缓存行，内部字段只由一方写：生产者写 published，消费者写 window/released。
     struct alignas(separation) producer_cache {
         size_type cursor{0};
-        size_type remote{0};
+        size_type remote{0};      // 缓存的 head
+        size_type published{0};   // 已发布的 tail
     };
 
     struct alignas(separation) consumer_cache {
         size_type cursor{0};
-        size_type remote{0};
+        size_type window{0};      // prefetch 打开的窗口上界
+        size_type released{0};    // 已归还的 head
+#ifndef NDEBUG
+        bool window_open{false};  // 是否已经 prefetch 过
+#endif
     };
 
     alignas(storage_alignment) std::byte storage_[sizeof(T) * N];
@@ -446,9 +465,6 @@ private:
     std::atomic<bool> consumer_stop_{false};
     producer_cache producer_;
     consumer_cache consumer_;
-    size_type published_{0};   // 生产者：已发布的 tail
-    size_type window_{0};      // 消费者：prefetch 打开的窗口上界
-    size_type released_{0};    // 消费者：已归还的 head
 };
 
 } // namespace spsc
