@@ -132,8 +132,7 @@ xmake run spate_quickstart     # 阻塞式批量传输
 xmake run spate_patterns       # 原位构造与处理
 xmake run spate_early_stop     # 背压下的协作停止
 xmake run spate_gtest          # 41 项正确性测试，需要 GoogleTest
-xmake run spate_hotpaths 512 5 --threaded-hot   # 双线程吞吐基准
-xmake run spate_paths          # 拷贝 vs 原位对比
+xmake run spate_gbench         # Google Benchmark 套件（Bulk/Elems/Cap/ZC/Rtt/Mismatch/Stability）
 ```
 
 库本身没有第三方依赖。类型要求与完整语义见 [API 参考](docs/api.md)，版本变更见[变更记录](CHANGELOG.md)，许可证为 [MIT](LICENSE)。

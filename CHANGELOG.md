@@ -18,6 +18,7 @@
 - `write` / `read` 按参数类型重载：指针走拷贝，可调用对象走原位，编译期分派不会歧义。
 - 非 `NDEBUG` 构建下带协议自检：关闭后写入、游标越过窗口会触发断言；release 构建无额外分支。
 - `close()` 幂等，重复调用不会重复 `flush()`。
+- 测试用 GoogleTest、基准用 Google Benchmark，统一由 xmake 的 `add_requires` / `add_packages` 引入；删除了两套手写计时的重复探针。
 - 工厂与访问器支持不可复制、不可移动的类型。
 - 缓冲区内联，按 `max(alignof(T), 64)` 对齐；两端游标各自缓存，按批推进。
 

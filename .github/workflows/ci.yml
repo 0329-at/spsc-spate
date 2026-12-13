@@ -41,11 +41,10 @@ jobs:
       - name: Unit tests
         run: xmake run spate_gtest
       - name: Build throughput probes
-        run: xmake build -y spate_paths spate_hotpaths
-      - name: Probe smoke
-        run: |
-          xmake run spate_paths
-          xmake run spate_hotpaths 8 1
+      - name: Build Google Benchmark suite
+        run: xmake build -y spate_gbench
+      - name: Benchmark smoke
+        run: xmake run spate_gbench --benchmark_filter=Bulk/spate/batch:64 --benchmark_min_time=0.01
       - name: Examples
         run: |
           xmake run spate_quickstart
@@ -159,9 +158,6 @@ jobs:
             else { Get-Content build-gtest.log -Tail 40 | ForEach-Object { Write-Host "::error::$_" } }
             exit 1
           }
-      - name: Build throughput probes
-        shell: pwsh
-        run: xmake build -y spate_paths spate_hotpaths
       - name: Unit tests
         run: xmake run spate_gtest
       - name: Examples

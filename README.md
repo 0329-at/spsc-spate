@@ -132,8 +132,7 @@ xmake run spate_quickstart     # blocking bulk transfer
 xmake run spate_patterns       # in-place construction and processing
 xmake run spate_early_stop     # cooperative stop under backpressure
 xmake run spate_gtest          # 41 correctness tests, needs GoogleTest
-xmake run spate_hotpaths 512 5 --threaded-hot   # two-thread throughput
-xmake run spate_paths          # copy vs in-place
+xmake run spate_gbench         # Google Benchmark suite (Bulk/Elems/Cap/ZC/Rtt/Mismatch/Stability)
 ```
 
 The library has no third-party dependencies. See the [API reference](docs/api.md) for type requirements and full semantics, the [changelog](CHANGELOG.md) for version history, and [MIT](LICENSE) for licensing.

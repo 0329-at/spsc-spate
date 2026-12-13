@@ -11,7 +11,7 @@
 //   Bulk/       批量大小扫描 batch in {1..512}，cap=4096，u64
 //   Elems/      元素大小 u8/u64/32B/64B/128B，batch in {64,256}
 //   Cap/        容量扫描 16..16384，batch=64，u64
-//   ZC/         原位 produce/consume vs write/read（T=u64/B64/B128）
+//   ZC/         原位 write/read（工厂与访问器）vs 拷贝 write/read（T=u64/B64/B128）
 //   Rtt/        单元素 ping-pong 往返延迟（ns/RTT）
 //   Mismatch/   生产快消费慢（消费端插入可控忙等周期），看背压与吞吐塌陷
 //   Stability/  同一配置重复多轮，看窗口间与运行间的方差
@@ -26,7 +26,7 @@
 //   逐元素循环**模拟**批量（名称后缀 -emu 标注）。LFQueue 的 SPSCQueueBatch 用它的
 //   真批量接口，publish_batch 取 min(batch, capacity)，即「每个批量发布一次」，与
 //   spate 的每次成功写入发布一次的口径接近；遇到部分写入时，两库边界仍可能不同。
-// * spate 拷贝路径使用 write/read，单元素路径传长度 1；原位路径使用 produce/consume。
+// * spate 拷贝路径用指针版 write/read；原位路径用工厂与访问器重载；每次调用后 flush / release。
 // * 生产端每批都重新填充 staging 缓冲区（src[i] = make_value(sent+i)），零拷贝路径
 //   则原地填充环形缓冲区：两条路径都付一次「产生 batch 个元素」的写成本，零拷贝
 //   省掉的只是那次 memcpy，比较的是纯拷贝开销。
@@ -684,7 +684,7 @@ static void bm_bulk(benchmark::State& st) {
                                                                      nullptr);
 }
 
-// 4a) 原位生成和消费（spate 的 produce/consume 路径）
+// 4a) 原位生成和消费（spate 的工厂与访问器重载）
 template <class T>
 static void bm_zc_spate(benchmark::State& st) {
     init_env_once();

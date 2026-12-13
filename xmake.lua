@@ -10,7 +10,8 @@
 --
 -- 常用命令：
 --   xmake run spate_gtest         # 按需构建并运行用例
---   xmake build spate_gbench spate_dimensions
+--   xmake run spate_gbench        # Google Benchmark 套件（需要 benchmark 包）
+--   xmake build spate_dimensions  # Windows 上的多维度跨库套件
 --   xmake install -o dist         # 只安装头文件到 dist/include
 
 set_project("spate")
@@ -82,10 +83,6 @@ if is_plat("windows") then
     setup_aux_target("spate_dimensions", "bench/compare_dimensions.cpp")
     add_third_party_includes()
 end
-
--- 无第三方依赖的批量及热路径探针。
-setup_aux_target("spate_paths", "bench/compare_paths.cpp")
-setup_aux_target("spate_hotpaths", "bench/compare_hotpaths.cpp")
 
 -- 可运行示例：examples/ 下的每个 .cpp 都自带 main，`xmake run spate_<name>` 即可。
 for _, name in ipairs({"quickstart", "patterns", "early_stop"}) do
